@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -21,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -36,6 +42,7 @@ import androidx.compose.material.icons.outlined.NorthEast
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Rule
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storage
@@ -45,12 +52,14 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +68,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,8 +78,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.FileNodeViewModel
 import com.example.ui.components.DotMatrixPattern
 import com.example.ui.components.FileNodeBrandSymbol
+import com.example.ui.components.FileNodeEmptyState
 import com.example.ui.components.SectionHeaderLabel
+import com.example.ui.components.StaggeredEntrance
+import com.example.ui.components.pressScale
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
+import com.example.ui.theme.fileNodeSharedBounds
+import com.example.ui.theme.fileNodeSharedElement
+import kotlinx.coroutines.delay
 
 data class ToolDefinition(
     val id: String,
@@ -85,9 +103,20 @@ fun ToolsScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val toolsEntranceCompleted by viewModel.toolsEntranceCompleted.collectAsStateWithLifecycle()
+    val playEntrance = remember { !toolsEntranceCompleted }
     var filterQuery by remember { mutableStateOf("") }
     var toolContextTarget by remember { mutableStateOf<ToolDefinition?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (!toolsEntranceCompleted) {
+            delay(motion.duration(440).toLong())
+            viewModel.markToolsEntranceCompleted()
+        }
+    }
 
     val allTools = remember {
         listOf(
@@ -133,110 +162,185 @@ fun ToolsScreen(
     }
 
     val sections = listOf("FILE OPERATIONS", "ANALYZE & CLEAN", "ADVANCED", "PRIVACY")
+    val oneToOneSharedTools = remember {
+        setOf(
+            "batch_rename",
+            "file_compare",
+            "split_merge",
+            "smart_rules",
+            "timeline",
+            "app_manager",
+            "checksum",
+            "network_share",
+            "terminal",
+            "metadata_strip",
+            "recycle_bin",
+        )
+    }
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
+            .fileNodeSharedBounds("bento_container_tools", cornerRadius = 0.dp)
             .background(palette.primaryBg),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // Header matching Reference Screen 3
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FileNodeBrandSymbol(size = 24.dp, dotColor = palette.primaryText)
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = "Tools",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = palette.primaryText,
-                    modifier = Modifier.weight(1f),
-                )
-                DotMatrixPattern(
-                    modifier = Modifier.size(width = 88.dp, height = 56.dp),
-                    columns = 6,
-                    rows = 4,
-                )
+            StaggeredEntrance(index = 0, playAnimation = playEntrance) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FileNodeBrandSymbol(size = 24.dp, dotColor = palette.primaryText, highlightAccent = true)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "Tools",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = palette.primaryText,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fileNodeSharedElement("bento_title_tools"),
+                    )
+                    DotMatrixPattern(
+                        modifier = Modifier.size(width = 88.dp, height = 56.dp),
+                        columns = 6,
+                        rows = 4,
+                        playInitialWave = playEntrance,
+                    )
+                }
             }
         }
 
         item {
-            OutlinedTextField(
-                value = filterQuery,
-                onValueChange = { filterQuery = it },
-                placeholder = { Text("Filter utilities... (long-press card to pin)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            StaggeredEntrance(index = 1, playAnimation = playEntrance) {
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    placeholder = { Text("Filter utilities... (long-press card to pin)") },
+                    singleLine = true,
+                    trailingIcon = {
+                        AnimatedVisibility(
+                            visible = filterQuery.isNotEmpty(),
+                            enter = fadeIn(motion.fastTween(140)),
+                            exit = fadeOut(motion.fastTween(100)),
+                        ) {
+                            IconButton(onClick = { filterQuery = "" }) {
+                                Icon(Icons.Outlined.Close, "Clear tool filter")
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
 
-        sections.forEach { sectionName ->
+        if (visibleTools.isEmpty()) {
+            item {
+                Box(modifier = Modifier.fillMaxWidth().height(260.dp)) {
+                    FileNodeEmptyState(
+                        icon = Icons.Outlined.SearchOff,
+                        title = "No matching utilities",
+                        subtitle = "Clear or refine your filter query to view tools.",
+                        actionLabel = if (filterQuery.isNotEmpty()) "Clear Filter" else null,
+                        onAction = { filterQuery = "" },
+                    )
+                }
+            }
+        }
+
+        sections.forEachIndexed { secIdx, sectionName ->
             val sectionTools = visibleTools.filter { it.section == sectionName }
             if (sectionTools.isNotEmpty()) {
                 item(key = "hdr_$sectionName") {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    SectionHeaderLabel(sectionName)
+                    StaggeredEntrance(index = 2 + secIdx, playAnimation = playEntrance) {
+                        Column {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            SectionHeaderLabel(sectionName)
+                        }
+                    }
                 }
                 item(key = "grid_$sectionName") {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        sectionTools.chunked(2).forEach { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                pair.forEach { tool ->
-                                    val isPinned = tool.id in prefs.pinnedTools
-                                    val bg = if (isPinned) palette.darkSurface else palette.cardBg
-                                    val fg = if (isPinned) palette.onDarkSurface else palette.primaryText
-                                    val arrowColor = if (isPinned) palette.onDarkSurfaceSecondary else palette.secondaryText
-                                    Surface(
-                                        color = bg,
-                                        shape = RoundedCornerShape(20.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(20.dp))
-                                            .combinedClickable(
-                                                onClick = { onToolSelected(tool.id) },
-                                                onLongClick = { toolContextTarget = tool },
-                                            )
-                                            .testTag("tool_card_${tool.id}"),
-                                    ) {
-                                        Box(
+                    StaggeredEntrance(index = 2 + secIdx, playAnimation = playEntrance) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            sectionTools.chunked(2).forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    pair.forEach { tool ->
+                                        val isPinned = tool.id in prefs.pinnedTools
+                                        val hasSharedKey = tool.id in oneToOneSharedTools
+                                        val bg by animateColorAsState(
+                                            targetValue = if (isPinned) palette.darkSurface else palette.cardBg,
+                                            animationSpec = if (motion.effectivelyReduced) snap() else motion.fastTween(180),
+                                            label = "toolBg_${tool.id}",
+                                        )
+                                        val fg by animateColorAsState(
+                                            targetValue = if (isPinned) palette.onDarkSurface else palette.primaryText,
+                                            animationSpec = if (motion.effectivelyReduced) snap() else motion.fastTween(180),
+                                            label = "toolFg_${tool.id}",
+                                        )
+                                        val arrowColor = if (isPinned) palette.onDarkSurfaceSecondary else palette.secondaryText
+                                        Surface(
+                                            color = bg,
+                                            shape = RoundedCornerShape(20.dp),
                                             modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(16.dp)
+                                                .weight(1f)
+                                                .then(
+                                                    if (hasSharedKey) Modifier.fileNodeSharedBounds("tool_container_${tool.id}", cornerRadius = 20.dp)
+                                                    else Modifier
+                                                )
+                                                .pressScale()
+                                                .clip(RoundedCornerShape(20.dp))
+                                                .combinedClickable(
+                                                    onClick = {
+                                                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onToolSelected(tool.id)
+                                                    },
+                                                    onLongClick = {
+                                                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        toolContextTarget = tool
+                                                    },
+                                                )
+                                                .testTag("tool_card_${tool.id}"),
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.NorthEast,
-                                                contentDescription = null,
-                                                tint = arrowColor,
+                                            Box(
                                                 modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .size(15.dp),
-                                            )
-                                            Column {
+                                                    .fillMaxWidth()
+                                                    .padding(16.dp)
+                                            ) {
                                                 Icon(
-                                                    imageVector = tool.icon,
-                                                    contentDescription = tool.title,
-                                                    tint = fg,
-                                                    modifier = Modifier.size(24.dp),
+                                                    imageVector = Icons.Outlined.NorthEast,
+                                                    contentDescription = null,
+                                                    tint = arrowColor,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .size(15.dp),
                                                 )
-                                                Spacer(modifier = Modifier.height(14.dp))
-                                                Text(
-                                                    text = tool.title,
-                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                                    color = fg,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
+                                                Column {
+                                                    Icon(
+                                                        imageVector = tool.icon,
+                                                        contentDescription = tool.title,
+                                                        tint = fg,
+                                                        modifier = Modifier.size(24.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.height(14.dp))
+                                                    Text(
+                                                        text = tool.title,
+                                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                        color = fg,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = if (hasSharedKey) Modifier.fileNodeSharedElement("tool_title_${tool.id}") else Modifier,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
+                                    if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
                                 }
-                                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -250,6 +354,7 @@ fun ToolsScreen(
                     onClick = {
                         prefs.hiddenTools.toList().forEach { viewModel.toggleHiddenTool(it) }
                     },
+                    modifier = Modifier.pressScale(),
                 ) {
                     Text("Restore ${prefs.hiddenTools.size} hidden tool(s)", color = palette.accent)
                 }

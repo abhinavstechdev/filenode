@@ -1,12 +1,17 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,10 +31,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BookmarkAdd
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
@@ -58,28 +61,44 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.data.model.OperationStatus
 import com.example.ui.FileNodeViewModel
+import com.example.ui.components.AnimatedDotMatrixClock
+import com.example.ui.components.AnimatedPercentText
 import com.example.ui.components.BentoNavigationCard
 import com.example.ui.components.DotMatrixPattern
 import com.example.ui.components.DottedStorageRing
 import com.example.ui.components.FileNodeBrandSymbol
+import com.example.ui.components.LiveSignalDot
 import com.example.ui.components.SectionHeaderLabel
+import com.example.ui.components.StaggeredEntrance
+import com.example.ui.components.pressScale
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.fileNodeSharedBounds
 import com.example.util.FormatUtils
 import kotlinx.coroutines.delay
 import java.io.File
@@ -117,17 +136,33 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val breakdown by viewModel.storageBreakdown.collectAsStateWithLifecycle()
     val operations by viewModel.operations.collectAsStateWithLifecycle()
     val clipboard by viewModel.clipboard.collectAsStateWithLifecycle()
     val hasAllAccess by viewModel.hasAllFilesAccess.collectAsStateWithLifecycle()
+    val homeEntranceCompleted by viewModel.homeEntranceCompleted.collectAsStateWithLifecycle()
+    val playEntrance = remember { !homeEntranceCompleted }
 
-    var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
-        while (true) {
-            nowMillis = System.currentTimeMillis()
-            delay(15_000L)
+        if (!homeEntranceCompleted) {
+            delay(motion.duration(480).toLong())
+            viewModel.markHomeEntranceCompleted()
+        }
+    }
+
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                nowMillis = System.currentTimeMillis()
+                val millisIntoMinute = nowMillis % 60_000L
+                val waitMs = (60_000L - millisIntoMinute).coerceIn(500L, 60_000L)
+                delay(waitMs)
+            }
         }
     }
 
@@ -173,81 +208,87 @@ fun HomeScreen(
         ) {
             // Header
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FileNodeBrandSymbol(size = 24.dp, dotColor = palette.primaryText)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "FileNode",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 20.sp,
-                            ),
-                            color = palette.primaryText,
-                        )
-                        Text(
-                            text = "File Manager · Archive · Vault",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.secondaryText,
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenSearch,
-                        modifier = Modifier.testTag("home_search_button"),
+                StaggeredEntrance(index = 0, playAnimation = playEntrance) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Search,
-                            contentDescription = "Search files",
-                            tint = palette.primaryText,
+                        FileNodeBrandSymbol(
+                            size = 24.dp,
+                            dotColor = palette.primaryText,
+                            highlightAccent = true,
                         )
-                    }
-                    Box {
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "FileNode",
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 20.sp,
+                                ),
+                                color = palette.primaryText,
+                            )
+                            Text(
+                                text = "File Manager · Archive · Vault",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryText,
+                            )
+                        }
                         IconButton(
-                            onClick = { overflowExpanded = true },
-                            modifier = Modifier.testTag("home_overflow_button"),
+                            onClick = onOpenSearch,
+                            modifier = Modifier.testTag("home_search_button"),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.MoreVert,
-                                contentDescription = "More options",
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = "Search files",
                                 tint = palette.primaryText,
                             )
                         }
-                        DropdownMenu(
-                            expanded = overflowExpanded,
-                            onDismissRequest = { overflowExpanded = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Customize Dashboard") },
-                                onClick = {
-                                    overflowExpanded = false
-                                    showCustomizeDialog = true
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Operation Queue") },
-                                onClick = {
-                                    overflowExpanded = false
-                                    onOpenOperations()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Recycle Bin") },
-                                onClick = {
-                                    overflowExpanded = false
-                                    onOpenRecycleBin()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Settings") },
-                                leadingIcon = { Icon(Icons.Outlined.Settings, null) },
-                                onClick = {
-                                    overflowExpanded = false
-                                    onOpenSettings()
-                                },
-                            )
+                        Box {
+                            IconButton(
+                                onClick = { overflowExpanded = true },
+                                modifier = Modifier.testTag("home_overflow_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MoreVert,
+                                    contentDescription = "More options",
+                                    tint = palette.primaryText,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = overflowExpanded,
+                                onDismissRequest = { overflowExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Customize Dashboard") },
+                                    onClick = {
+                                        overflowExpanded = false
+                                        showCustomizeDialog = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Operation Queue") },
+                                    onClick = {
+                                        overflowExpanded = false
+                                        onOpenOperations()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Recycle Bin") },
+                                    onClick = {
+                                        overflowExpanded = false
+                                        onOpenRecycleBin()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Settings") },
+                                    leadingIcon = { Icon(Icons.Outlined.Settings, null) },
+                                    onClick = {
+                                        overflowExpanded = false
+                                        onOpenSettings()
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -256,30 +297,26 @@ fun HomeScreen(
             // Optional Dot-Matrix Clock
             if (prefs.showClock) {
                 item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column {
-                            Text(
-                                text = timeText,
-                                style = MaterialTheme.typography.displayLarge.copy(fontSize = 46.sp),
-                                color = palette.primaryText,
+                    StaggeredEntrance(index = 1, playAnimation = playEntrance) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AnimatedDotMatrixClock(
+                                timeText = timeText,
+                                dateText = dateText,
                             )
-                            Text(
-                                text = dateText,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = palette.secondaryText,
+                            DotMatrixPattern(
+                                modifier = Modifier.size(width = 112.dp, height = 74.dp),
+                                columns = 7,
+                                rows = 5,
+                                playInitialWave = playEntrance,
+                                refreshSignal = breakdown.usedBytes,
                             )
                         }
-                        DotMatrixPattern(
-                            modifier = Modifier.size(width = 112.dp, height = 74.dp),
-                            columns = 7,
-                            rows = 5,
-                        )
                     }
                 }
             }
@@ -290,54 +327,64 @@ fun HomeScreen(
                     breakdown.usedBytes.toFloat() / breakdown.totalBytes.toFloat()
                 } else 0f
 
-                Surface(
-                    color = palette.darkSurface,
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .clickable(onClick = onOpenAnalyzer)
-                        .testTag("home_storage_card"),
-                ) {
-                    Row(
+                StaggeredEntrance(index = 2, playAnimation = playEntrance) {
+                    Surface(
+                        color = palette.darkSurface,
+                        shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 22.dp, vertical = 20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .fileNodeSharedBounds("home_storage_card", cornerRadius = 24.dp)
+                            .pressScale()
+                            .clip(RoundedCornerShape(24.dp))
+                            .clickable {
+                                if (motion.hapticsEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                onOpenAnalyzer()
+                            }
+                            .testTag("home_storage_card"),
                     ) {
-                        Column {
-                            Text(
-                                text = "Storage",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = palette.onDarkSurfaceSecondary,
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "${breakdown.usedPercent}%",
-                                style = MaterialTheme.typography.displayMedium.copy(fontSize = 38.sp),
-                                color = palette.onDarkSurface,
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "${FormatUtils.formatBytes(breakdown.usedBytes)} / ${FormatUtils.formatBytes(breakdown.totalBytes)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.onDarkSurfaceSecondary,
-                            )
-                        }
-                        DottedStorageRing(
-                            usedFraction = usedFraction,
-                            size = 112.dp,
-                            usedColor = palette.accent,
-                            freeColor = palette.inactiveDot,
-                            reducedMotion = prefs.reducedMotion,
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 22.dp, vertical = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Storage,
-                                contentDescription = "Storage capacity",
-                                tint = palette.onDarkSurface,
-                                modifier = Modifier.size(22.dp),
-                            )
+                            Column {
+                                Text(
+                                    text = "Storage",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.onDarkSurfaceSecondary,
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                AnimatedPercentText(
+                                    percent = breakdown.usedPercent,
+                                    style = MaterialTheme.typography.displayMedium.copy(fontSize = 38.sp),
+                                    color = palette.onDarkSurface,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "${FormatUtils.formatBytes(breakdown.usedBytes)} / ${FormatUtils.formatBytes(breakdown.totalBytes)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.onDarkSurfaceSecondary,
+                                )
+                            }
+                            DottedStorageRing(
+                                usedFraction = usedFraction,
+                                size = 112.dp,
+                                usedColor = palette.accent,
+                                freeColor = palette.inactiveDot,
+                                reducedMotion = prefs.reducedMotion,
+                                revealOnAppear = playEntrance,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Storage,
+                                    contentDescription = "Storage capacity",
+                                    tint = palette.onDarkSurface,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -370,8 +417,13 @@ fun HomeScreen(
                                 )
                             }
                             TextButton(
-                                onClick = onRequestAllFilesPermission,
-                                modifier = Modifier.testTag("grant_all_files_button"),
+                                onClick = {
+                                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRequestAllFilesPermission()
+                                },
+                                modifier = Modifier
+                                    .pressScale()
+                                    .testTag("grant_all_files_button"),
                             ) {
                                 Text("Grant", color = palette.accent, fontWeight = FontWeight.Bold)
                             }
@@ -389,18 +441,20 @@ fun HomeScreen(
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .pressScale()
                             .clip(RoundedCornerShape(16.dp))
-                            .clickable(onClick = onOpenOperations),
+                            .clickable {
+                                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenOperations()
+                            },
                     ) {
                         Row(
                             modifier = Modifier.padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.accent)
+                            LiveSignalDot(
+                                active = op.status == OperationStatus.RUNNING,
+                                color = palette.accent,
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -430,32 +484,35 @@ fun HomeScreen(
             // 2-Column Bento Quick Access Grid
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    visibleTiles.chunked(2).forEach { pair ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            pair.forEach { tile ->
-                                BentoNavigationCard(
-                                    title = tile.title,
-                                    subtitle = tile.subtitle,
-                                    icon = tile.icon,
-                                    onClick = {
-                                        when (tile.id) {
-                                            "files" -> onOpenFiles()
-                                            "archive" -> onOpenArchive()
-                                            "hidden" -> onOpenHidden()
-                                            "vault" -> onOpenVault()
-                                            "analyzer" -> onOpenAnalyzer()
-                                            "tools" -> onOpenTools()
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    testTag = "bento_card_${tile.id}",
-                                )
-                            }
-                            if (pair.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
+                    visibleTiles.chunked(2).forEachIndexed { rowIdx, pair ->
+                        StaggeredEntrance(index = 3 + rowIdx, playAnimation = playEntrance) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                pair.forEach { tile ->
+                                    BentoNavigationCard(
+                                        title = tile.title,
+                                        subtitle = tile.subtitle,
+                                        icon = tile.icon,
+                                        onClick = {
+                                            when (tile.id) {
+                                                "files" -> onOpenFiles()
+                                                "archive" -> onOpenArchive()
+                                                "hidden" -> onOpenHidden()
+                                                "vault" -> onOpenVault()
+                                                "analyzer" -> onOpenAnalyzer()
+                                                "tools" -> onOpenTools()
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        sharedKey = tile.id,
+                                        testTag = "bento_card_${tile.id}",
+                                    )
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -482,7 +539,9 @@ fun HomeScreen(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .pressScale(pressedScale = 0.985f)
                                                 .clickable {
+                                                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     if (file.isDirectory) onNavigateToFolder(path)
                                                     else onOpenFileViewer(path)
                                                 }
@@ -539,7 +598,9 @@ fun HomeScreen(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .pressScale(pressedScale = 0.985f)
                                                 .clickable {
+                                                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     if (file.isDirectory) onNavigateToFolder(path)
                                                     else onOpenFileViewer(path)
                                                 }
@@ -574,7 +635,30 @@ fun HomeScreen(
             }
         }
 
-        // Compact Expanded Quick Actions Menu + Red Circular FAB
+        // Scrim overlay when Quick Actions FAB menu is expanded
+        AnimatedVisibility(
+            visible = fabExpanded,
+            enter = fadeIn(motion.fastTween(160)),
+            exit = fadeOut(motion.fastTween(140)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.24f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { fabExpanded = false }
+            )
+        }
+
+        // Compact Expanded Quick Actions Menu + Rotating Red Circular FAB
+        val fabRotation by animateFloatAsState(
+            targetValue = if (fabExpanded) 45f else 0f,
+            animationSpec = if (motion.effectivelyReduced) snap() else motion.precisionSpring(lowBounce = true),
+            label = "fabRotation",
+        )
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -583,8 +667,20 @@ fun HomeScreen(
         ) {
             AnimatedVisibility(
                 visible = fabExpanded,
-                enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
-                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
+                enter = fadeIn(motion.fastTween(180)) +
+                    expandVertically(motion.precisionSpring(), expandFrom = Alignment.Bottom) +
+                    scaleIn(
+                        animationSpec = motion.precisionSpring(),
+                        initialScale = 0.92f,
+                        transformOrigin = TransformOrigin(0.9f, 1f),
+                    ),
+                exit = fadeOut(motion.fastTween(130)) +
+                    shrinkVertically(motion.fastTween(140), shrinkTowards = Alignment.Bottom) +
+                    scaleOut(
+                        animationSpec = motion.fastTween(130),
+                        targetScale = 0.94f,
+                        transformOrigin = TransformOrigin(0.9f, 1f),
+                    ),
             ) {
                 Surface(
                     color = palette.darkSurface,
@@ -623,20 +719,31 @@ fun HomeScreen(
                 }
             }
 
-            FloatingActionButton(
-                onClick = { fabExpanded = !fabExpanded },
-                shape = CircleShape,
-                containerColor = palette.accent,
-                contentColor = PureWhite,
-                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
-                modifier = Modifier
-                    .size(56.dp)
-                    .testTag("home_fab_button"),
-            ) {
-                Icon(
-                    imageVector = if (fabExpanded) Icons.Outlined.Close else Icons.Outlined.Add,
-                    contentDescription = "Quick Actions",
-                )
+            StaggeredEntrance(index = 5, playAnimation = playEntrance) {
+                FloatingActionButton(
+                    onClick = {
+                        if (motion.hapticsEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        fabExpanded = !fabExpanded
+                    },
+                    shape = CircleShape,
+                    containerColor = palette.accent,
+                    contentColor = PureWhite,
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+                    modifier = Modifier
+                        .size(56.dp)
+                        .pressScale(pressedScale = 0.92f)
+                        .testTag("home_fab_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = "Quick Actions",
+                        modifier = Modifier.graphicsLayer {
+                            rotationZ = fabRotation
+                        },
+                    )
+                }
             }
         }
     }
@@ -730,10 +837,16 @@ private fun QuickFabAction(
     onClick: () -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .width(200.dp)
-            .clickable(onClick = onClick)
+            .pressScale()
+            .clickable {
+                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

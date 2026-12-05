@@ -45,6 +45,7 @@ import com.example.data.model.ViewMode
 import com.example.data.prefs.PreferencesRepository
 import com.example.data.prefs.UserPreferences
 import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.MotionPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -115,6 +116,7 @@ data class VaultUiState(
     val lastUnlockedAt: Long = 0L,
     val isProcessing: Boolean = false,
     val ownerVerifiedForSecurity: Boolean = false,
+    val failedAuthShakeTick: Int = 0,
 )
 
 class FileNodeViewModel(application: Application) : AndroidViewModel(application) {
@@ -149,6 +151,10 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
 
     private val _analysisStatusLabel = MutableStateFlow("Scanning folders & storage breakdown...")
     val analysisStatusLabel: StateFlow<String> = _analysisStatusLabel.asStateFlow()
+
+    // Empty list = Entire Accessible Storage; non-empty = user-selected folder(s)
+    private val _analyzerScopeRoots = MutableStateFlow<List<String>>(emptyList())
+    val analyzerScopeRoots: StateFlow<List<String>> = _analyzerScopeRoots.asStateFlow()
 
     private val _cleanupCandidates = MutableStateFlow<List<CleanupCandidate>>(emptyList())
     val cleanupCandidates: StateFlow<List<CleanupCandidate>> = _cleanupCandidates.asStateFlow()
@@ -224,6 +230,22 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
     val xRayNodes: StateFlow<List<FolderSizeNode>> = _xRayNodes.asStateFlow()
 
     val shareStatus: StateFlow<NetworkShareStatus> = appNetEngine.shareStatus
+
+    // Session-scoped motion state (prevents replaying cold-start or entrance sequences)
+    private val _launchAnimationCompleted = MutableStateFlow(false)
+    val launchAnimationCompleted: StateFlow<Boolean> = _launchAnimationCompleted.asStateFlow()
+
+    private val _homeEntranceCompleted = MutableStateFlow(false)
+    val homeEntranceCompleted: StateFlow<Boolean> = _homeEntranceCompleted.asStateFlow()
+
+    private val _toolsEntranceCompleted = MutableStateFlow(false)
+    val toolsEntranceCompleted: StateFlow<Boolean> = _toolsEntranceCompleted.asStateFlow()
+
+    // +1 = forward into subfolder, -1 = backward/up, 0 = neutral
+    private val _folderNavDirection = MutableStateFlow(0)
+    val folderNavDirection: StateFlow<Int> = _folderNavDirection.asStateFlow()
+
+    private val folderScrollPositions = HashMap<String, Pair<Int, Int>>()
 
     private val taskCancelFlags = HashMap<String, AtomicBoolean>()
     private val taskPauseFlags = HashMap<String, AtomicBoolean>()
@@ -327,10 +349,19 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
         return roots.distinct()
     }
 
-    fun navigateToPath(path: String, tabIndex: Int = _activeTabIndex.value) {
+    fun navigateToPath(path: String, tabIndex: Int = _activeTabIndex.value, directionHint: Int? = null) {
         viewModelScope.launch {
             val currentTabs = _tabs.value.toMutableList()
             if (tabIndex !in currentTabs.indices) return@launch
+            val oldPath = currentTabs[tabIndex].path
+            val resolvedDir = directionHint ?: when {
+                oldPath == path -> 0
+                path.startsWith(oldPath.trimEnd('/') + "/") -> 1
+                oldPath.startsWith(path.trimEnd('/') + "/") -> -1
+                path.length >= oldPath.length -> 1
+                else -> -1
+            }
+            _folderNavDirection.value = resolvedDir
             val label = when {
                 path == fileEngine.getPrimaryStorageRoot().absolutePath -> "Internal Storage"
                 path == fileEngine.getAppWorkspaceDir().absolutePath -> "App Workspace"
@@ -353,12 +384,12 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
     fun navigateUp(tabIndex: Int = _activeTabIndex.value): Boolean {
         val tab = _tabs.value.getOrNull(tabIndex) ?: return false
         if (tab.path.startsWith("content://")) {
-            navigateToPath(defaultAccessibleRoot(), tabIndex)
+            navigateToPath(defaultAccessibleRoot(), tabIndex, directionHint = -1)
             return true
         }
         val parent = File(tab.path).parentFile ?: return false
         if (!parent.canRead()) return false
-        navigateToPath(parent.absolutePath, tabIndex)
+        navigateToPath(parent.absolutePath, tabIndex, directionHint = -1)
         return true
     }
 
@@ -696,19 +727,33 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun runStorageAnalysis() {
+    fun setAnalyzerScopeRoots(scopePaths: List<String>) {
+        val cleaned = scopePaths.filter { it.isNotBlank() && File(it).exists() && File(it).canRead() }.distinct()
+        _analyzerScopeRoots.value = cleaned
+        runStorageAnalysis(cleaned)
+    }
+
+    fun runStorageAnalysis(scopePaths: List<String>? = null) {
+        if (scopePaths != null) {
+            _analyzerScopeRoots.value = scopePaths.filter { it.isNotBlank() && File(it).exists() && File(it).canRead() }.distinct()
+        }
         analysisJob?.cancel()
         analysisJob = viewModelScope.launch {
-            val roots = accessibleRoots()
-            val defaultRoot = defaultAccessibleRoot()
-            _analysisStatusLabel.value = "Scanning folders & storage breakdown..."
+            val activeScope = _analyzerScopeRoots.value
+            val roots = if (activeScope.isEmpty()) accessibleRoots() else activeScope
+            val defaultRoot = activeScope.firstOrNull() ?: defaultAccessibleRoot()
+            _analysisStatusLabel.value = if (activeScope.isEmpty()) {
+                "Scanning folders & storage breakdown..."
+            } else {
+                "Scanning ${activeScope.size} selected folder(s)..."
+            }
             _analyzerFindings.update { it.copy(isScanning = true) }
             try {
                 val (finalBreakdown, finalFindings) = analyzerEngine.runFastUnifiedAnalysis(roots) { breakdown, findings, phase ->
                     _storageBreakdown.value = breakdown
                     _analyzerFindings.value = findings
                     _analysisStatusLabel.value = phase
-                    if (findings.folderSizes.isNotEmpty() && (_xRayPath.value.isEmpty() || _xRayPath.value == defaultRoot)) {
+                    if (findings.folderSizes.isNotEmpty() && (_xRayPath.value.isEmpty() || _xRayPath.value == defaultRoot || activeScope.isNotEmpty())) {
                         _xRayPath.value = defaultRoot
                         _xRayNodes.value = findings.folderSizes
                     }
@@ -716,7 +761,7 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
                 _storageBreakdown.value = finalBreakdown
                 _analyzerFindings.value = finalFindings
                 _cleanupCandidates.value = analyzerEngine.buildSmartCleanupCandidates(finalFindings)
-                if (_xRayPath.value.isEmpty() || _xRayPath.value == defaultRoot) {
+                if (_xRayPath.value.isEmpty() || _xRayPath.value == defaultRoot || activeScope.isNotEmpty()) {
                     _xRayPath.value = defaultRoot
                     _xRayNodes.value = finalFindings.folderSizes
                 } else {
@@ -1093,6 +1138,7 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
                                 failedAttempts = fails,
                                 lockoutUntilMillis = until,
                                 errorMessage = msg,
+                                failedAuthShakeTick = it.failedAuthShakeTick + 1,
                             )
                         }
                     }
@@ -1753,6 +1799,8 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
     // Preference shortcuts
     fun setThemeMode(mode: AppThemeMode) = viewModelScope.launch { prefsRepo.setThemeMode(mode) }
     fun setAccentIndex(idx: Int) = viewModelScope.launch { prefsRepo.setAccentIndex(idx) }
+    fun setMotionPreset(preset: MotionPreset) = viewModelScope.launch { prefsRepo.setMotionPreset(preset) }
+    fun setAnimationSpeedScale(scale: Float) = viewModelScope.launch { prefsRepo.setAnimationSpeedScale(scale) }
     fun setViewMode(mode: ViewMode) = viewModelScope.launch { prefsRepo.setViewMode(mode) }
     fun setListDensity(density: ListDensity) = viewModelScope.launch { prefsRepo.setListDensity(density) }
     fun setSort(field: SortField, asc: Boolean) = viewModelScope.launch {
@@ -1777,6 +1825,34 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
     fun setVaultPrimaryAuthMethod(method: VaultAuthMethod) = viewModelScope.launch { prefsRepo.setVaultAuthMethod(method.name) }
     fun removeSavedSearch(q: String) = viewModelScope.launch { prefsRepo.removeSavedSearch(q) }
     fun setStartupPath(path: String) = viewModelScope.launch { prefsRepo.setStartupPath(path) }
+
+    fun rememberToolDestination(toolId: String, path: String) {
+        if (toolId.isBlank() || path.isBlank()) return
+        viewModelScope.launch { prefsRepo.saveToolDestination(toolId, path) }
+    }
+
+    fun getLastToolDestination(toolId: String): String {
+        val saved = preferences.value.toolDestinations[toolId]
+        if (!saved.isNullOrBlank() && File(saved).exists() && File(saved).isDirectory) {
+            return saved
+        }
+        return ""
+    }
+
+    fun resolveDownloadsDir(): String {
+        val dl = File(fileEngine.getPrimaryStorageRoot(), "Download")
+        return if (dl.exists() && dl.isDirectory && dl.canRead()) dl.absolutePath else defaultAccessibleRoot()
+    }
+
+    fun markLaunchAnimationCompleted() { _launchAnimationCompleted.value = true }
+    fun markHomeEntranceCompleted() { _homeEntranceCompleted.value = true }
+    fun markToolsEntranceCompleted() { _toolsEntranceCompleted.value = true }
+
+    fun saveFolderScrollPosition(path: String, index: Int, offset: Int) {
+        folderScrollPositions[path] = index to offset
+    }
+
+    fun getFolderScrollPosition(path: String): Pair<Int, Int> = folderScrollPositions[path] ?: (0 to 0)
 
     override fun onCleared() {
         super.onCleared()

@@ -1,5 +1,12 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +38,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -64,10 +72,13 @@ import com.example.data.engine.DuressMode
 import com.example.data.engine.VaultAuthMethod
 import com.example.data.engine.VaultSessionType
 import com.example.ui.FileNodeViewModel
+import com.example.ui.components.FileNodeAnimatedChip
 import com.example.ui.components.PatternLockView
 import com.example.ui.components.SectionHeaderLabel
+import com.example.ui.components.pressScale
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
 import com.example.ui.theme.PureWhite
 import com.example.util.FormatUtils
 
@@ -78,6 +89,8 @@ fun ConcealedSecurityScreen(
     onClose: () -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
     val cfg by viewModel.ownerDuressConfig.collectAsStateWithLifecycle()
     val decoySnap by viewModel.ownerDecoySnapshot.collectAsStateWithLifecycle()
@@ -173,7 +186,13 @@ fun ConcealedSecurityScreen(
                 .padding(horizontal = 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onClose) {
+            IconButton(
+                onClick = {
+                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClose()
+                },
+                modifier = Modifier.pressScale(),
+            ) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = palette.primaryText)
             }
             Icon(Icons.Outlined.Shield, null, tint = palette.accent, modifier = Modifier.size(20.dp))
@@ -225,19 +244,34 @@ fun ConcealedSecurityScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DuressMode.entries.forEach { m ->
                         val selected = selectedMode == m
+                        val cardBg by animateColorAsState(
+                            targetValue = if (selected) palette.cardBg else palette.secondaryBg,
+                            animationSpec = if (motion.effectivelyReduced) snap() else motion.fastTween(160),
+                            label = "duressModeBg_${m.name}",
+                        )
                         Surface(
-                            color = if (selected) palette.cardBg else palette.secondaryBg,
+                            color = cardBg,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .pressScale()
                                 .clip(RoundedCornerShape(16.dp))
-                                .clickable { selectedMode = m },
+                                .clickable {
+                                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedMode = m
+                                },
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                RadioButton(selected = selected, onClick = { selectedMode = m })
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = {
+                                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        selectedMode = m
+                                    },
+                                )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
                                     Text(m.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.primaryText)
@@ -255,14 +289,14 @@ fun ConcealedSecurityScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     VaultAuthMethod.entries.forEach { m ->
-                        FilterChip(
+                        FileNodeAnimatedChip(
+                            label = m.label,
                             selected = secondaryMethod == m,
                             onClick = {
                                 secondaryMethod = m
                                 secInput1 = ""
                                 secInput2 = ""
                             },
-                            label = { Text(m.label) },
                         )
                     }
                 }
@@ -331,8 +365,12 @@ fun ConcealedSecurityScreen(
             }
 
             // 3. Destruction Safety Disclosures
-            if (selectedMode == DuressMode.EMERGENCY_DESTRUCTION || selectedMode == DuressMode.DESTRUCTION_AND_DECOY) {
-                item {
+            item {
+                AnimatedVisibility(
+                    visible = selectedMode == DuressMode.EMERGENCY_DESTRUCTION || selectedMode == DuressMode.DESTRUCTION_AND_DECOY,
+                    enter = if (motion.effectivelyReduced) fadeIn(snap()) else (fadeIn(motion.fastTween(180)) + expandVertically(motion.precisionSpring())),
+                    exit = if (motion.effectivelyReduced) fadeOut(snap()) else (fadeOut(motion.fastTween(120)) + shrinkVertically(motion.precisionSpring())),
+                ) {
                     Surface(
                         color = palette.accent.copy(alpha = 0.08f),
                         shape = RoundedCornerShape(18.dp),
@@ -356,7 +394,11 @@ fun ConcealedSecurityScreen(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .clickable { destructionAck = !destructionAck }
+                                    .pressScale(pressedScale = 0.985f)
+                                    .clickable {
+                                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        destructionAck = !destructionAck
+                                    }
                                     .testTag("duress_destruction_ack"),
                             ) {
                                 Checkbox(checked = destructionAck, onCheckedChange = { destructionAck = it })
@@ -372,15 +414,27 @@ fun ConcealedSecurityScreen(
             }
 
             item {
-                secStatusMsg?.let { msg ->
-                    Text(msg, style = MaterialTheme.typography.bodySmall, color = palette.accent)
-                    Spacer(modifier = Modifier.height(6.dp))
+                AnimatedVisibility(
+                    visible = secStatusMsg != null,
+                    enter = if (motion.effectivelyReduced) fadeIn(snap()) else fadeIn(motion.fastTween(150)),
+                    exit = if (motion.effectivelyReduced) fadeOut(snap()) else fadeOut(motion.fastTween(110)),
+                ) {
+                    Column {
+                        secStatusMsg?.let { msg ->
+                            Text(msg, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                    }
                 }
                 Button(
-                    onClick = { attemptSaveDuressConfig() },
+                    onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        attemptSaveDuressConfig()
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = PureWhite),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .pressScale()
                         .testTag("duress_save_button"),
                 ) {
                     Text("Save Security Configuration")
@@ -398,26 +452,44 @@ fun ConcealedSecurityScreen(
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(decoyFolders) { folder ->
-                        FilterChip(
+                        FileNodeAnimatedChip(
+                            label = folder,
                             selected = selectedDecoyFolder == folder,
                             onClick = { selectedDecoyFolder = folder },
-                            label = { Text(folder) },
                         )
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onRequestImportToDecoy(selectedDecoyFolder) }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = {
+                            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRequestImportToDecoy(selectedDecoyFolder)
+                        },
+                        modifier = Modifier.weight(1f).pressScale(),
+                    ) {
                         Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Import File")
                     }
-                    OutlinedButton(onClick = { showDecoyNoteDialog = true }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = {
+                            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showDecoyNoteDialog = true
+                        },
+                        modifier = Modifier.weight(1f).pressScale(),
+                    ) {
                         Icon(Icons.Outlined.NoteAdd, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Add Note")
                     }
-                    IconButton(onClick = { showDecoyFolderDialog = true }) {
+                    IconButton(
+                        onClick = {
+                            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showDecoyFolderDialog = true
+                        },
+                        modifier = Modifier.pressScale(),
+                    ) {
                         Icon(Icons.Outlined.CreateNewFolder, "New Decoy Folder", tint = palette.primaryText)
                     }
                 }
@@ -440,7 +512,13 @@ fun ConcealedSecurityScreen(
                                 Text(dItem.originalName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("${dItem.folderName} · ${FormatUtils.formatBytes(dItem.sizeBytes)}", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
                             }
-                            IconButton(onClick = { viewModel.deleteDecoyItemFromOwnerConsole(dItem) }) {
+                            IconButton(
+                                onClick = {
+                                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.deleteDecoyItemFromOwnerConsole(dItem)
+                                },
+                                modifier = Modifier.pressScale(),
+                            ) {
                                 Icon(Icons.Outlined.DeleteOutline, "Remove from decoy", tint = palette.accent)
                             }
                         }
@@ -456,29 +534,50 @@ fun ConcealedSecurityScreen(
                 SectionHeaderLabel("4. Test Mode & Administration")
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
-                    onClick = { viewModel.runDuressSimulationTest(selectedMode) },
-                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.runDuressSimulationTest(selectedMode)
+                    },
+                    modifier = Modifier.fillMaxWidth().pressScale(),
                 ) {
                     Icon(Icons.Outlined.PlayArrow, null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Test ${selectedMode.title} (Disposable Files)")
                 }
-                if (simLog.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Surface(color = palette.secondaryBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            simLog.forEach { line ->
-                                Text(line, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, color = palette.primaryText)
+                AnimatedVisibility(
+                    visible = simLog.isNotEmpty(),
+                    enter = if (motion.effectivelyReduced) fadeIn(snap()) else (fadeIn(motion.fastTween(180)) + expandVertically(motion.precisionSpring())),
+                    exit = if (motion.effectivelyReduced) fadeOut(snap()) else (fadeOut(motion.fastTween(120)) + shrinkVertically(motion.precisionSpring())),
+                ) {
+                    Column {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(color = palette.secondaryBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                simLog.forEach { line ->
+                                    Text(line, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, color = palette.primaryText)
+                                }
                             }
                         }
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { showAdminDialog = true }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = {
+                            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showAdminDialog = true
+                        },
+                        modifier = Modifier.weight(1f).pressScale(),
+                    ) {
                         Text(if (currentCfg.hasAdminPassword) "Change Admin Pass" else "Set Admin Pass")
                     }
-                    OutlinedButton(onClick = { showResetConfirm = true }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = {
+                            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showResetConfirm = true
+                        },
+                        modifier = Modifier.weight(1f).pressScale(),
+                    ) {
                         Icon(Icons.Outlined.RestartAlt, null, tint = palette.accent, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Reset Protection", color = palette.accent)

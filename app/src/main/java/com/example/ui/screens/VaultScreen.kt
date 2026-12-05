@@ -3,6 +3,16 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,7 +63,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -71,7 +80,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -85,10 +97,19 @@ import com.example.data.engine.VaultSessionType
 import com.example.data.model.FileCategory
 import com.example.data.model.VaultItem
 import com.example.ui.FileNodeViewModel
+import com.example.ui.components.AnimatedCountLabel
+import com.example.ui.components.FileNodeAnimatedChip
+import com.example.ui.components.FileNodeEmptyState
+import com.example.ui.components.NineDotLoadingIndicator
 import com.example.ui.components.PatternLockView
 import com.example.ui.components.iconForFile
+import com.example.ui.components.pressScale
+import com.example.ui.components.rememberHorizontalShakeOffset
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.fileNodeSharedBounds
+import com.example.ui.theme.fileNodeSharedElement
 import com.example.util.FormatUtils
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -103,6 +124,8 @@ fun VaultScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
@@ -122,6 +145,13 @@ fun VaultScreen(
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showMoveFolderDialog by remember { mutableStateOf(false) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    val shakeOffset = rememberHorizontalShakeOffset(vaultState.failedAuthShakeTick)
+    LaunchedEffect(vaultState.failedAuthShakeTick) {
+        if (vaultState.failedAuthShakeTick > 0 && motion.hapticsEnabled) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
 
     LaunchedEffect(vaultState.lockoutUntilMillis) {
         while (vaultState.lockoutUntilMillis > System.currentTimeMillis()) {
@@ -170,13 +200,29 @@ fun VaultScreen(
                 viewModel.closeConcealedSecuritySettings()
             },
         )
-    } else if (!vaultState.isUnlocked) {
+    } else {
+        AnimatedContent(
+            targetState = vaultState.isUnlocked,
+            transitionSpec = {
+                if (motion.effectivelyReduced || !targetState) {
+                    // Instant content wipe on lock; reduced mode always snaps
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                } else {
+                    // Strictly symmetric timing & visuals for Genuine and Decoy unlocks
+                    (fadeIn(motion.fastTween(200)) + scaleIn(motion.precisionSpring(), initialScale = 0.97f))
+                        .togetherWith(fadeOut(motion.fastTween(140)))
+                }
+            },
+            label = "vaultLockStateTransition",
+        ) { unlocked ->
+            if (!unlocked) {
         val remainingLockSec = ((vaultState.lockoutUntilMillis - nowMillis) / 1000L).coerceAtLeast(0L)
         val isLockedOut = remainingLockSec > 0L
 
         BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
+                .fileNodeSharedBounds("bento_container_vault", cornerRadius = 0.dp)
                 .background(palette.primaryBg),
         ) {
             Column(
@@ -188,7 +234,10 @@ fun VaultScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.graphicsLayer { translationX = shakeOffset },
+            ) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
                     color = palette.darkSurface,
@@ -200,7 +249,9 @@ fun VaultScreen(
                             imageVector = Icons.Outlined.Shield,
                             contentDescription = "Private Vault",
                             tint = palette.onDarkSurface,
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier
+                                .size(32.dp)
+                                .fileNodeSharedElement("bento_icon_vault"),
                         )
                     }
                 }
@@ -209,6 +260,7 @@ fun VaultScreen(
                     text = if (prefs.vaultDisguisedMode) "Diagnostic Storage" else "Private Vault",
                     style = MaterialTheme.typography.headlineMedium,
                     color = palette.primaryText,
+                    modifier = Modifier.fileNodeSharedElement("bento_title_vault"),
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -245,9 +297,18 @@ fun VaultScreen(
                             val dotCount = maxOf(4, pinInput.length)
                             repeat(dotCount.coerceAtMost(8)) { idx ->
                                 val filled = idx < pinInput.length
+                                val dotScale by animateFloatAsState(
+                                    targetValue = if (filled) 1.18f else 0.9f,
+                                    animationSpec = if (motion.effectivelyReduced) snap() else motion.precisionSpring(lowBounce = true),
+                                    label = "pinDot_$idx",
+                                )
                                 Box(
                                     modifier = Modifier
                                         .size(14.dp)
+                                        .graphicsLayer {
+                                            scaleX = dotScale
+                                            scaleY = dotScale
+                                        }
                                         .clip(CircleShape)
                                         .background(if (filled) palette.accent else palette.divider)
                                 )
@@ -268,6 +329,7 @@ fun VaultScreen(
                         Button(
                             onClick = {
                                 if (pinInput.length >= 4 && !isLockedOut) {
+                                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     if (vaultState.isSetupComplete) viewModel.unlockVaultWithCredential(pinInput)
                                     else viewModel.setupPrimaryVault(pinInput, VaultAuthMethod.PASSWORD)
                                     pinInput = ""
@@ -275,7 +337,7 @@ fun VaultScreen(
                             },
                             enabled = !isLockedOut && pinInput.length >= 4,
                             colors = ButtonDefaults.buttonColors(containerColor = palette.darkSurface, contentColor = palette.onDarkSurface),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().pressScale(enabled = !isLockedOut && pinInput.length >= 4),
                         ) {
                             Text(if (vaultState.isSetupComplete) "Unlock" else "Initialize Vault")
                         }
@@ -324,8 +386,13 @@ fun VaultScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(
-                            onClick = { if (pinInput.isNotEmpty()) pinInput = pinInput.dropLast(1) },
-                            modifier = Modifier.size(66.dp),
+                            onClick = {
+                                if (pinInput.isNotEmpty()) {
+                                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    pinInput = pinInput.dropLast(1)
+                                }
+                            },
+                            modifier = Modifier.size(66.dp).pressScale(enabled = pinInput.isNotEmpty()),
                         ) {
                             Icon(Icons.AutoMirrored.Outlined.Backspace, "Backspace", tint = palette.primaryText)
                         }
@@ -337,8 +404,10 @@ fun VaultScreen(
                             shape = CircleShape,
                             modifier = Modifier
                                 .size(66.dp)
+                                .pressScale(enabled = pinInput.length >= 4 && !isLockedOut, pressedScale = 0.92f)
                                 .clip(CircleShape)
                                 .clickable(enabled = pinInput.length >= 4 && !isLockedOut) {
+                                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     if (vaultState.isSetupComplete) viewModel.unlockVaultWithCredential(pinInput)
                                     else viewModel.setupPrimaryVault(pinInput, VaultAuthMethod.PIN)
                                     pinInput = ""
@@ -380,7 +449,13 @@ fun VaultScreen(
                     color = palette.secondaryText,
                 )
                 if (vaultState.isSetupComplete && biometricAvailable && prefs.vaultBiometricEnabled && !isLockedOut) {
-                    TextButton(onClick = { triggerBiometric() }) {
+                    TextButton(
+                        onClick = {
+                            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            triggerBiometric()
+                        },
+                        modifier = Modifier.pressScale(),
+                    ) {
                         Icon(Icons.Outlined.Fingerprint, null, tint = palette.accent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Biometric", color = palette.accent)
@@ -389,8 +464,8 @@ fun VaultScreen(
             }
         }
         }
-    } else {
-        // Unlocked Vault — 100% visually identical in Genuine & Decoy sessions
+            } else {
+        // Unlocked Vault — 100% visually identical timing & layout in Genuine & Decoy sessions
         val folderItems = remember(vaultState.items, vaultState.currentFolder, vaultState.selectedCategory, vaultState.searchQuery) {
             vaultState.items.filter { item ->
                 val inFolder = item.folderName == vaultState.currentFolder
@@ -412,6 +487,7 @@ fun VaultScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
+                .fileNodeSharedBounds("bento_container_vault", cornerRadius = 0.dp)
                 .background(palette.primaryBg)
         ) {
             // Header — Discreet long-press on Shield opens Owner Verification ONLY in Genuine Vault
@@ -446,13 +522,31 @@ fun VaultScreen(
                         color = palette.secondaryText,
                     )
                 }
-                IconButton(onClick = { showVaultSettingsSheet = true }) {
+                IconButton(
+                    onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showVaultSettingsSheet = true
+                    },
+                    modifier = Modifier.pressScale(),
+                ) {
                     Icon(Icons.Outlined.Settings, "Vault Settings", tint = palette.primaryText)
                 }
-                IconButton(onClick = { viewModel.exportVaultBackup() }) {
+                IconButton(
+                    onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.exportVaultBackup()
+                    },
+                    modifier = Modifier.pressScale(),
+                ) {
                     Icon(Icons.Outlined.Backup, "Backup Vault", tint = palette.primaryText)
                 }
-                IconButton(onClick = { viewModel.lockVault() }, modifier = Modifier.testTag("vault_lock_button")) {
+                IconButton(
+                    onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.lockVault()
+                    },
+                    modifier = Modifier.pressScale().testTag("vault_lock_button"),
+                ) {
                     Icon(Icons.Outlined.Lock, "Lock Vault", tint = palette.primaryText)
                 }
             }
@@ -465,15 +559,24 @@ fun VaultScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Button(
-                    onClick = onRequestImportFile,
+                    onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRequestImportFile()
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = PureWhite),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).pressScale(),
                 ) {
                     Icon(Icons.Outlined.Add, null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Encrypt & Import")
                 }
-                OutlinedButton(onClick = { showNewFolderDialog = true }) {
+                OutlinedButton(
+                    onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showNewFolderDialog = true
+                    },
+                    modifier = Modifier.pressScale(),
+                ) {
                     Icon(Icons.Outlined.CreateNewFolder, null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Folder")
@@ -487,8 +590,12 @@ fun VaultScreen(
                 placeholder = { Text("Search encrypted files...") },
                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
                 trailingIcon = {
-                    if (vaultState.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { viewModel.setVaultSearchQuery("") }) {
+                    AnimatedVisibility(
+                        visible = vaultState.searchQuery.isNotEmpty(),
+                        enter = if (motion.effectivelyReduced) fadeIn(snap()) else fadeIn(motion.fastTween(140)),
+                        exit = if (motion.effectivelyReduced) fadeOut(snap()) else fadeOut(motion.fastTween(100)),
+                    ) {
+                        IconButton(onClick = { viewModel.setVaultSearchQuery("") }, modifier = Modifier.pressScale()) {
                             Icon(Icons.Outlined.Close, "Clear search")
                         }
                     }
@@ -507,22 +614,12 @@ fun VaultScreen(
             ) {
                 items(vaultState.folders) { folder ->
                     val active = vaultState.currentFolder == folder
-                    Surface(
-                        color = if (active) palette.darkSurface else palette.secondaryBg,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { viewModel.setVaultFolder(folder) },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Outlined.Folder, null, tint = if (active) palette.onDarkSurface else palette.primaryText, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(folder, style = MaterialTheme.typography.labelSmall, color = if (active) palette.onDarkSurface else palette.primaryText)
-                        }
-                    }
+                    FileNodeAnimatedChip(
+                        label = folder,
+                        icon = Icons.Outlined.Folder,
+                        selected = active,
+                        onClick = { viewModel.setVaultFolder(folder) },
+                    )
                 }
             }
 
@@ -533,25 +630,20 @@ fun VaultScreen(
             ) {
                 items(categories) { cat ->
                     val sel = cat == vaultState.selectedCategory
-                    Surface(
-                        color = if (sel) palette.activeChipBg else palette.cardBg,
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .clickable { viewModel.setVaultCategoryFilter(cat) },
-                    ) {
-                        Text(
-                            text = cat.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (sel) palette.activeChipText else palette.primaryText,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                        )
-                    }
+                    FileNodeAnimatedChip(
+                        label = cat.label,
+                        selected = sel,
+                        onClick = { viewModel.setVaultCategoryFilter(cat) },
+                    )
                 }
             }
 
             // Multi-select bar
-            if (vaultState.selectedIds.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = vaultState.selectedIds.isNotEmpty(),
+                enter = if (motion.effectivelyReduced) fadeIn(snap()) else (fadeIn(motion.fastTween(160)) + expandVertically(motion.precisionSpring())),
+                exit = if (motion.effectivelyReduced) fadeOut(snap()) else (fadeOut(motion.fastTween(120)) + shrinkVertically(motion.precisionSpring())),
+            ) {
                 Surface(
                     color = palette.darkSurface,
                     shape = RoundedCornerShape(16.dp),
@@ -563,117 +655,149 @@ fun VaultScreen(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            "${vaultState.selectedIds.size} selected",
+                        AnimatedCountLabel(
+                            count = vaultState.selectedIds.size,
+                            suffix = " selected",
                             style = MaterialTheme.typography.labelLarge,
                             color = palette.onDarkSurface,
                             modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = { showMoveFolderDialog = true }) {
+                        IconButton(onClick = { showMoveFolderDialog = true }, modifier = Modifier.pressScale()) {
                             Icon(Icons.AutoMirrored.Outlined.DriveFileMove, "Move to folder", tint = palette.onDarkSurface)
                         }
-                        IconButton(onClick = { viewModel.exportSelectedFromVault(viewModel.defaultAccessibleRoot()) }) {
+                        IconButton(onClick = { viewModel.exportSelectedFromVault(viewModel.defaultAccessibleRoot()) }, modifier = Modifier.pressScale()) {
                             Icon(Icons.Outlined.Download, "Export selected", tint = palette.onDarkSurface)
                         }
-                        IconButton(onClick = { viewModel.deleteSelectedFromVault() }) {
+                        IconButton(onClick = { viewModel.deleteSelectedFromVault() }, modifier = Modifier.pressScale()) {
                             Icon(Icons.Outlined.DeleteForever, "Shred selected", tint = palette.accent)
                         }
-                        IconButton(onClick = { viewModel.clearVaultSelection() }) {
+                        IconButton(onClick = { viewModel.clearVaultSelection() }, modifier = Modifier.pressScale()) {
                             Icon(Icons.Outlined.Close, "Clear selection", tint = palette.onDarkSurface)
                         }
                     }
                 }
             }
 
-            if (vaultState.isProcessing) {
-                LinearProgressIndicator(color = palette.accent, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp))
+            AnimatedVisibility(
+                visible = vaultState.isProcessing,
+                enter = if (motion.effectivelyReduced) fadeIn(snap()) else fadeIn(motion.fastTween(140)),
+                exit = if (motion.effectivelyReduced) fadeOut(snap()) else fadeOut(motion.fastTween(100)),
+            ) {
+                NineDotLoadingIndicator(
+                    size = 22.dp,
+                    label = "Processing encrypted files...",
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                )
             }
 
-            if (folderItems.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(Icons.Outlined.Shield, null, tint = palette.secondaryText, modifier = Modifier.size(40.dp))
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("No files in ${vaultState.currentFolder}", style = MaterialTheme.typography.titleMedium, color = palette.primaryText)
-                    Text(
-                        "Import files here or use 'Move to Vault' from Files to encrypt with AES-256-GCM.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryText,
+            AnimatedContent(
+                targetState = folderItems.isEmpty(),
+                transitionSpec = {
+                    if (motion.effectivelyReduced) {
+                        fadeIn(snap()) togetherWith fadeOut(snap())
+                    } else {
+                        fadeIn(motion.fastTween(180)) togetherWith fadeOut(motion.fastTween(130))
+                    }
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                label = "vaultItemsState",
+            ) { empty ->
+                if (empty) {
+                    FileNodeEmptyState(
+                        icon = Icons.Outlined.Shield,
+                        title = "No files in ${vaultState.currentFolder}",
+                        subtitle = "Import files here or use 'Move to Vault' from Files to encrypt with AES-256-GCM.",
                     )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                ) {
-                    items(folderItems, key = { it.id }) { item ->
-                        val isSelected = item.id in vaultState.selectedIds
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(if (isSelected) palette.cardBg else palette.primaryBg)
-                                .combinedClickable(
-                                    onClick = {
-                                        if (vaultState.selectedIds.isNotEmpty()) {
-                                            viewModel.toggleVaultItemSelection(item.id)
-                                        } else {
-                                            scope.launch {
-                                                viewModel.decryptVaultPreviewFile(item)
-                                                    .onSuccess { onOpenDecryptedPreview(it.absolutePath) }
-                                                    .onFailure { viewModel.showMessage(it.message ?: "Unable to decrypt preview") }
-                                            }
-                                        }
-                                    },
-                                    onLongClick = { viewModel.toggleVaultItemSelection(item.id) },
-                                )
-                                .padding(horizontal = 20.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (vaultState.selectedIds.isNotEmpty()) {
-                                Icon(
-                                    imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                                    contentDescription = "Select",
-                                    tint = if (isSelected) palette.accent else palette.secondaryText,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = iconForFile(false, item.category, item.originalName.substringAfterLast('.', "")),
-                                    contentDescription = item.originalName,
-                                    tint = palette.primaryText,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.originalName,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.primaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "AES-256 Encrypted · ${FormatUtils.formatBytes(item.sizeBytes)} · ${FormatUtils.formatShortDate(item.importedAt)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.secondaryText,
-                                )
-                            }
-                            IconButton(onClick = { viewModel.exportFromVault(item, viewModel.defaultAccessibleRoot()) }) {
-                                Icon(Icons.Outlined.Download, "Decrypt & Export", tint = palette.primaryText, modifier = Modifier.size(20.dp))
-                            }
-                            IconButton(onClick = { deleteConfirmItem = item }) {
-                                Icon(Icons.Outlined.DeleteForever, "Secure Delete", tint = palette.accent, modifier = Modifier.size(20.dp))
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                    ) {
+                        items(folderItems, key = { it.id }) { item ->
+                            val isSelected = item.id in vaultState.selectedIds
+                            Column(modifier = Modifier.animateItem()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pressScale(pressedScale = 0.985f)
+                                        .background(if (isSelected) palette.cardBg else palette.primaryBg)
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (vaultState.selectedIds.isNotEmpty()) {
+                                                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    viewModel.toggleVaultItemSelection(item.id)
+                                                } else {
+                                                    scope.launch {
+                                                        viewModel.decryptVaultPreviewFile(item)
+                                                            .onSuccess { onOpenDecryptedPreview(it.absolutePath) }
+                                                            .onFailure { viewModel.showMessage(it.message ?: "Unable to decrypt preview") }
+                                                    }
+                                                }
+                                            },
+                                            onLongClick = {
+                                                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                viewModel.toggleVaultItemSelection(item.id)
+                                            },
+                                        )
+                                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (vaultState.selectedIds.isNotEmpty()) {
+                                        Icon(
+                                            imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                            contentDescription = "Select",
+                                            tint = if (isSelected) palette.accent else palette.secondaryText,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = iconForFile(false, item.category, item.originalName.substringAfterLast('.', "")),
+                                            contentDescription = item.originalName,
+                                            tint = palette.primaryText,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.originalName,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.primaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "AES-256 Encrypted · ${FormatUtils.formatBytes(item.sizeBytes)} · ${FormatUtils.formatShortDate(item.importedAt)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.secondaryText,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.exportFromVault(item, viewModel.defaultAccessibleRoot())
+                                        },
+                                        modifier = Modifier.pressScale(),
+                                    ) {
+                                        Icon(Icons.Outlined.Download, "Decrypt & Export", tint = palette.primaryText, modifier = Modifier.size(20.dp))
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            deleteConfirmItem = item
+                                        },
+                                        modifier = Modifier.pressScale(),
+                                    ) {
+                                        Icon(Icons.Outlined.DeleteForever, "Secure Delete", tint = palette.accent, modifier = Modifier.size(20.dp))
+                                    }
+                                }
+                                HorizontalDivider(color = palette.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 20.dp))
                             }
                         }
-                        HorizontalDivider(color = palette.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 20.dp))
                     }
                 }
+            }
+        }
             }
         }
     }
@@ -774,13 +898,19 @@ fun VaultScreen(
 @Composable
 private fun KeypadButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     Surface(
         color = palette.cardBg,
         shape = CircleShape,
         modifier = Modifier
             .size(66.dp)
+            .pressScale(enabled = enabled, pressedScale = 0.90f)
             .clip(CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled) {
+                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(

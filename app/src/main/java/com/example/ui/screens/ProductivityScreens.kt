@@ -1,12 +1,22 @@
 package com.example.ui.screens
 
-import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,15 +27,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.RestoreFromTrash
-import androidx.compose.material.icons.outlined.Security
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -43,43 +54,51 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.engine.BatchRenameMode
 import com.example.data.model.FileCategory
-import com.example.data.model.FileCompareResult
 import com.example.data.model.FileNodeItem
-import com.example.data.model.SmartRule
 import com.example.ui.FileNodeViewModel
+import com.example.ui.components.ENTIRE_ACCESSIBLE_STORAGE
+import com.example.ui.components.FileNodeEmptyState
+import com.example.ui.components.NineDotLoadingIndicator
 import com.example.ui.components.SectionHeaderLabel
+import com.example.ui.components.SourceSelectionCard
+import com.example.ui.components.ToolPickerPresets
+import com.example.ui.components.UniversalFilePickerSheet
+import com.example.ui.components.pressScale
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.fileNodeSharedBounds
+import com.example.ui.theme.fileNodeSharedElement
 import com.example.util.FormatUtils
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.util.UUID
 
 @Composable
 fun BatchRenameScreen(
     initialPaths: List<String>,
     viewModel: FileNodeViewModel,
     onBack: () -> Unit,
-    onPickFiles: () -> Unit,
+    onPickFiles: () -> Unit = {},
 ) {
     val palette = LocalFileNodePalette.current
-    val items = remember(initialPaths) {
-        initialPaths.mapNotNull { p ->
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
+    var selectedPaths by remember(initialPaths) { mutableStateOf(initialPaths) }
+    val items = remember(selectedPaths) {
+        selectedPaths.mapNotNull { p ->
             val f = File(p)
             if (f.exists()) with(viewModel.fileEngine) { f.toFileNodeItem() } else null
         }
@@ -93,68 +112,101 @@ fun BatchRenameScreen(
         viewModel.previewBatchRename(items, mode, paramA, paramB, startNum.toIntOrNull() ?: 1)
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(palette.primaryBg)) {
-        SimpleToolTopBar("Batch Rename", onBack)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .fileNodeSharedBounds("tool_container_batch_rename", cornerRadius = 0.dp)
+            .background(palette.primaryBg),
+    ) {
+        SimpleToolTopBar("Batch Rename", onBack, sharedKey = "batch_rename")
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (items.isEmpty()) {
-                item {
-                    Surface(color = palette.cardBg, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text("No files selected", style = MaterialTheme.typography.titleSmall)
-                            Text("Select files in the Files tab (long-press) and tap Rename, or pick files now.", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            OutlinedButton(onClick = onPickFiles) { Text("Select Files") }
-                        }
-                    }
-                }
-            } else {
+            item {
+                SourceSelectionCard(
+                    title = "Items to Rename",
+                    emptyText = "Select files or folders to batch rename",
+                    selectedPaths = selectedPaths,
+                    config = ToolPickerPresets.batchRename(),
+                    viewModel = viewModel,
+                    icon = Icons.Outlined.DriveFileRenameOutline,
+                    cardTestTag = "batch_rename_source_card",
+                    onPathsChanged = { selectedPaths = it },
+                )
+            }
+            if (items.isNotEmpty()) {
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(BatchRenameMode.entries) { m ->
                             FilterChip(
                                 selected = mode == m,
-                                onClick = { mode = m },
+                                onClick = {
+                                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    mode = m
+                                },
                                 label = { Text(m.name.replace('_', ' ')) },
+                                modifier = Modifier.pressScale(),
                             )
                         }
                     }
                 }
                 item {
-                    when (mode) {
-                        BatchRenameMode.FIND_REPLACE -> {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(paramA, { paramA = it }, label = { Text("Find") }, modifier = Modifier.weight(1f))
-                                OutlinedTextField(paramB, { paramB = it }, label = { Text("Replace") }, modifier = Modifier.weight(1f))
+                    AnimatedContent(
+                        targetState = mode,
+                        transitionSpec = {
+                            if (motion.effectivelyReduced) {
+                                fadeIn(snap()) togetherWith fadeOut(snap())
+                            } else {
+                                fadeIn(motion.fastTween(150)) togetherWith fadeOut(motion.fastTween(100))
                             }
-                        }
-                        BatchRenameMode.PREFIX, BatchRenameMode.SUFFIX -> {
-                            OutlinedTextField(paramA, { paramA = it }, label = { Text("Text") }, modifier = Modifier.fillMaxWidth())
-                        }
-                        BatchRenameMode.SEQUENTIAL -> {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(paramA, { paramA = it }, label = { Text("Base Name") }, modifier = Modifier.weight(1f))
-                                OutlinedTextField(startNum, { startNum = it }, label = { Text("Start #") }, modifier = Modifier.weight(0.5f))
+                        },
+                        label = "batchRenameParamMode",
+                    ) { curMode ->
+                        when (curMode) {
+                            BatchRenameMode.FIND_REPLACE -> {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(paramA, { paramA = it }, label = { Text("Find") }, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(paramB, { paramB = it }, label = { Text("Replace") }, modifier = Modifier.weight(1f))
+                                }
                             }
+                            BatchRenameMode.PREFIX, BatchRenameMode.SUFFIX -> {
+                                OutlinedTextField(paramA, { paramA = it }, label = { Text("Text") }, modifier = Modifier.fillMaxWidth())
+                            }
+                            BatchRenameMode.SEQUENTIAL -> {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(paramA, { paramA = it }, label = { Text("Base Name") }, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(startNum, { startNum = it }, label = { Text("Start #") }, modifier = Modifier.weight(0.5f))
+                                }
+                            }
+                            BatchRenameMode.CHANGE_EXTENSION -> {
+                                OutlinedTextField(paramA, { paramA = it }, label = { Text("New Extension (warning: may affect opening)") }, modifier = Modifier.fillMaxWidth())
+                            }
+                            else -> Unit
                         }
-                        BatchRenameMode.CHANGE_EXTENSION -> {
-                            OutlinedTextField(paramA, { paramA = it }, label = { Text("New Extension (warning: may affect opening)") }, modifier = Modifier.fillMaxWidth())
-                        }
-                        else -> Unit
                     }
                 }
                 item { SectionHeaderLabel("Before -> After Preview") }
-                items(previews) { p ->
-                    Surface(color = palette.cardBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                items(previews, key = { it.original.path }) { p ->
+                    val nameTint by animateColorAsState(
+                        targetValue = if (p.hasConflict) palette.accent else palette.primaryText,
+                        animationSpec = if (motion.effectivelyReduced) snap() else motion.fastTween(150),
+                        label = "renamePreviewTint",
+                    )
+                    Surface(
+                        color = palette.cardBg,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem(),
+                    ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(p.original.name, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
                             Text(
                                 text = "-> ${p.newName}",
                                 style = MaterialTheme.typography.titleSmall,
-                                color = if (p.hasConflict) palette.accent else palette.primaryText,
+                                color = nameTint,
                             )
                             if (p.hasConflict) Text("Conflict with existing name", style = MaterialTheme.typography.labelSmall, color = palette.accent)
                             if (p.isExtensionChanged) Text("Extension change warning", style = MaterialTheme.typography.labelSmall, color = palette.accent)
@@ -163,256 +215,28 @@ fun BatchRenameScreen(
                 }
             }
         }
-        if (items.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = items.isNotEmpty(),
+            enter = expandVertically(motion.precisionSpring()) + fadeIn(motion.fastTween(160)),
+            exit = shrinkVertically(motion.fastTween(140)) + fadeOut(motion.fastTween(100)),
+        ) {
+            val validCount = previews.count { !it.hasConflict && it.newName != it.original.name }
             Button(
                 onClick = {
+                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     viewModel.applyBatchRename(previews)
                     onBack()
                 },
+                enabled = validCount > 0,
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = PureWhite),
-                modifier = Modifier.fillMaxWidth().padding(16.dp).height(50.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+                    .height(50.dp)
+                    .pressScale(enabled = validCount > 0)
+                    .testTag("batch_rename_apply_button"),
             ) {
-                Text("Apply Rename (${previews.count { !it.hasConflict && it.newName != it.original.name }})")
-            }
-        }
-    }
-}
-
-@Composable
-fun FileCompareScreen(
-    viewModel: FileNodeViewModel,
-    onBack: () -> Unit,
-) {
-    val palette = LocalFileNodePalette.current
-    val scope = rememberCoroutineScope()
-    val root = viewModel.defaultAccessibleRoot()
-    var leftPath by remember { mutableStateOf("") }
-    var rightPath by remember { mutableStateOf("") }
-    var result by remember { mutableStateOf<FileCompareResult?>(null) }
-
-    val availableFiles = remember(root) {
-        File(root).listFiles()?.filter { !it.name.startsWith(".") }?.map { it.absolutePath } ?: emptyList()
-    }
-
-    Column(modifier = Modifier.fillMaxSize().background(palette.primaryBg)) {
-        SimpleToolTopBar("File & Folder Compare", onBack)
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-                OutlinedTextField(leftPath, { leftPath = it }, label = { Text("Left Path") }, modifier = Modifier.fillMaxWidth())
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(rightPath, { rightPath = it }, label = { Text("Right Path") }, modifier = Modifier.fillMaxWidth())
-                Spacer(modifier = Modifier.height(8.dp))
-                if (availableFiles.isNotEmpty()) {
-                    Text("Quick Pick from Root:", style = MaterialTheme.typography.labelSmall, color = palette.secondaryText)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(availableFiles.take(10)) { p ->
-                            FilterChip(
-                                selected = p == leftPath || p == rightPath,
-                                onClick = {
-                                    if (leftPath.isEmpty()) leftPath = p else rightPath = p
-                                },
-                                label = { Text(File(p).name) },
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        scope.launch {
-                            viewModel.fileEngine.compareFiles(leftPath, rightPath)
-                                .onSuccess { result = it }
-                                .onFailure { viewModel.showMessage(it.message ?: "Compare failed") }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.darkSurface, contentColor = palette.onDarkSurface),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Compare SHA-256 & Diff")
-                }
-            }
-            result?.let { r ->
-                item {
-                    Surface(color = palette.cardBg, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = if (r.identicalContent) "IDENTICAL CONTENT" else "DIFFERENCES DETECTED",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = if (r.identicalContent) palette.primaryText else palette.accent,
-                            )
-                            Text("Left: ${r.leftName} (${FormatUtils.formatBytes(r.leftSize)})", style = MaterialTheme.typography.bodySmall)
-                            Text("Right: ${r.rightName} (${FormatUtils.formatBytes(r.rightSize)})", style = MaterialTheme.typography.bodySmall)
-                            Text("L SHA-256: ${r.leftSha256.take(24)}...", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                            Text("R SHA-256: ${r.rightSha256.take(24)}...", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-                items(r.diffLines) { line ->
-                    Text(line, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, color = palette.primaryText)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun SplitMergeScreen(
-    viewModel: FileNodeViewModel,
-    onBack: () -> Unit,
-) {
-    val palette = LocalFileNodePalette.current
-    val scope = rememberCoroutineScope()
-    var targetFilePath by remember { mutableStateOf("") }
-    var chunkMb by remember { mutableStateOf("5") }
-    var mergePartOnePath by remember { mutableStateOf("") }
-
-    Column(modifier = Modifier.fillMaxSize().background(palette.primaryBg)) {
-        SimpleToolTopBar("Split & Merge Files", onBack)
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SectionHeaderLabel("Split File into Parts")
-            OutlinedTextField(targetFilePath, { targetFilePath = it }, label = { Text("Source File Path") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(chunkMb, { chunkMb = it }, label = { Text("Chunk Size (MB)") }, modifier = Modifier.fillMaxWidth())
-            Button(
-                onClick = {
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            runCatching {
-                                val src = File(targetFilePath)
-                                require(src.exists() && src.isFile) { "Invalid file path" }
-                                val chunkBytes = (chunkMb.toLongOrNull() ?: 5L).coerceAtLeast(1L) * 1024L * 1024L
-                                val buf = ByteArray(64 * 1024)
-                                var partIdx = 1
-                                FileInputStream(src).use { fis ->
-                                    var remaining = chunkBytes
-                                    var outFile = File(src.parentFile, "${src.name}.part001")
-                                    var fos = FileOutputStream(outFile)
-                                    var read: Int
-                                    while (fis.read(buf).also { read = it } != -1) {
-                                        if (remaining <= 0) {
-                                            fos.close()
-                                            partIdx++
-                                            outFile = File(src.parentFile, "${src.name}.part${partIdx.toString().padStart(3, '0')}")
-                                            fos = FileOutputStream(outFile)
-                                            remaining = chunkBytes
-                                        }
-                                        fos.write(buf, 0, read)
-                                        remaining -= read
-                                    }
-                                    fos.close()
-                                }
-                                partIdx
-                            }.onSuccess { parts ->
-                                viewModel.showMessage("Split into $parts part(s)")
-                            }.onFailure {
-                                viewModel.showMessage(it.message ?: "Split failed")
-                            }
-                        }
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.darkSurface, contentColor = palette.onDarkSurface),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Split File") }
-
-            HorizontalDivider(color = palette.divider, modifier = Modifier.padding(vertical = 8.dp))
-
-            SectionHeaderLabel("Merge Split Parts (.part001)")
-            OutlinedTextField(mergePartOnePath, { mergePartOnePath = it }, label = { Text("Path to .part001") }, modifier = Modifier.fillMaxWidth())
-            Button(
-                onClick = {
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            runCatching {
-                                val first = File(mergePartOnePath)
-                                require(first.exists() && first.name.endsWith(".part001")) { "Select a .part001 file" }
-                                val baseName = first.name.removeSuffix(".part001")
-                                val outFile = File(first.parentFile, "merged_$baseName")
-                                FileOutputStream(outFile).use { fos ->
-                                    var idx = 1
-                                    while (true) {
-                                        val part = File(first.parentFile, "$baseName.part${idx.toString().padStart(3, '0')}")
-                                        if (!part.exists()) break
-                                        FileInputStream(part).use { it.copyTo(fos) }
-                                        idx++
-                                    }
-                                }
-                                outFile.name
-                            }.onSuccess { name ->
-                                viewModel.showMessage("Merged into $name")
-                            }.onFailure {
-                                viewModel.showMessage(it.message ?: "Merge failed")
-                            }
-                        }
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = PureWhite),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Merge Parts") }
-        }
-    }
-}
-
-@Composable
-fun MetadataStripScreen(
-    viewModel: FileNodeViewModel,
-    onBack: () -> Unit,
-) {
-    val palette = LocalFileNodePalette.current
-    val scope = rememberCoroutineScope()
-    val root = viewModel.defaultAccessibleRoot()
-    var images by remember { mutableStateOf<List<FileNodeItem>>(emptyList()) }
-
-    LaunchedEffect(Unit) {
-        val list = mutableListOf<FileNodeItem>()
-        fun scan(dir: File, depth: Int) {
-            if (depth > 3 || !dir.canRead()) return
-            dir.listFiles()?.forEach { f ->
-                if (f.isDirectory) scan(f, depth + 1)
-                else if (f.extension.lowercase() in setOf("jpg", "jpeg", "png")) {
-                    with(viewModel.fileEngine) { list.add(f.toFileNodeItem()) }
-                }
-            }
-        }
-        withContext(Dispatchers.IO) { scan(File(root), 0) }
-        images = list.take(60)
-    }
-
-    Column(modifier = Modifier.fillMaxSize().background(palette.primaryBg)) {
-        SimpleToolTopBar("Strip Image Metadata", onBack)
-        Text(
-            text = "Creates a clean metadata-free copy (_clean) of selected JPEG/PNG images by re-encoding pixel data without EXIF/GPS tags.",
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.secondaryText,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-        )
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(images, key = { it.path }) { img ->
-                Surface(color = palette.cardBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Security, null, tint = palette.primaryText)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(img.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(FormatUtils.formatBytes(img.sizeBytes), style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                        }
-                        TextButton(onClick = {
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val src = File(img.path)
-                                        val bmp = BitmapFactory.decodeFile(src.absolutePath) ?: error("Decode failed")
-                                        val clean = File(src.parentFile, "${src.nameWithoutExtension}_clean.jpg")
-                                        FileOutputStream(clean).use { fos ->
-                                            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, fos)
-                                        }
-                                        bmp.recycle()
-                                        clean.name
-                                    }.onSuccess { viewModel.showMessage("Metadata stripped -> $it") }
-                                        .onFailure { viewModel.showMessage(it.message ?: "Failed") }
-                                }
-                            }
-                        }) { Text("Strip EXIF", color = palette.accent) }
-                    }
-                }
+                Text("Apply Rename ($validCount)")
             }
         }
     }
@@ -425,11 +249,30 @@ fun FileTimelineScreen(
     onOpenFileViewer: (String) -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    var scopePaths by remember { mutableStateOf(listOf(ENTIRE_ACCESSIBLE_STORAGE)) }
     var grouped by remember { mutableStateOf<Map<String, List<FileNodeItem>>>(emptyMap()) }
+    var isLoading by remember { mutableStateOf(true) }
+    var showDelayedLoader by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        val (_, _) = viewModel.fileEngine.searchFiles(
-            roots = viewModel.accessibleRoots(),
+    LaunchedEffect(isLoading) {
+        if (isLoading) {
+            delay(130L)
+            showDelayedLoader = true
+        } else {
+            showDelayedLoader = false
+        }
+    }
+
+    LaunchedEffect(scopePaths) {
+        isLoading = true
+        val roots = if (scopePaths.isEmpty() || ENTIRE_ACCESSIBLE_STORAGE in scopePaths) {
+            viewModel.accessibleRoots()
+        } else {
+            scopePaths.filter { File(it).exists() && File(it).canRead() }
+        }
+        viewModel.fileEngine.searchFiles(
+            roots = roots,
             query = "",
             useRegex = false,
             categoryFilter = FileCategory.ALL,
@@ -439,159 +282,94 @@ fun FileTimelineScreen(
                 .sortedByDescending { it.lastModified }
                 .groupBy { FormatUtils.formatShortDate(it.lastModified) }
         }
+        isLoading = false
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(palette.primaryBg)) {
-        SimpleToolTopBar("File Timeline", onBack)
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            grouped.forEach { (dateLabel, list) ->
-                item { SectionHeaderLabel(dateLabel) }
-                items(list, key = { it.path }) { item ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenFileViewer(item.path) }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.name, style = MaterialTheme.typography.titleSmall, color = palette.primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(item.parentPath, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Text(FormatUtils.formatBytes(item.sizeBytes), style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                    }
-                    HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
-                }
-            }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .fileNodeSharedBounds("tool_container_timeline", cornerRadius = 0.dp)
+            .background(palette.primaryBg),
+    ) {
+        SimpleToolTopBar("File Timeline", onBack, sharedKey = "timeline")
+        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+            SourceSelectionCard(
+                title = "Timeline Scope",
+                emptyText = "Entire Accessible Storage",
+                selectedPaths = scopePaths,
+                config = ToolPickerPresets.timelineScope(),
+                viewModel = viewModel,
+                icon = Icons.Outlined.Schedule,
+                allowManualEntry = false,
+                cardTestTag = "timeline_scope_card",
+                onPathsChanged = { chosen ->
+                    scopePaths = chosen.ifEmpty { listOf(ENTIRE_ACCESSIBLE_STORAGE) }
+                },
+            )
+            Spacer(modifier = Modifier.height(8.dp))
         }
-    }
-}
-
-@Composable
-fun SmartRulesScreen(
-    viewModel: FileNodeViewModel,
-    onBack: () -> Unit,
-) {
-    val palette = LocalFileNodePalette.current
-    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    var showCreate by remember { mutableStateOf(false) }
-    var ruleName by remember { mutableStateOf("Organize PDFs") }
-    var extFilter by remember { mutableStateOf("pdf") }
-    var srcPath by remember { mutableStateOf(viewModel.defaultAccessibleRoot()) }
-    var dstPath by remember { mutableStateOf(File(viewModel.defaultAccessibleRoot(), "Organized_PDFs").absolutePath) }
-    var previewRule by remember { mutableStateOf<SmartRule?>(null) }
-
-    Column(modifier = Modifier.fillMaxSize().background(palette.primaryBg)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = palette.primaryText) }
-            Text("Organization Rules", style = MaterialTheme.typography.headlineMedium, color = palette.primaryText, modifier = Modifier.weight(1f))
-            IconButton(onClick = { showCreate = true }) { Icon(Icons.Outlined.Add, "New rule", tint = palette.accent) }
+        val stateCode = when {
+            isLoading && grouped.isEmpty() -> 0
+            grouped.isEmpty() -> 1
+            else -> 2
         }
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(prefs.smartRules, key = { it.id }) { rule ->
-                Surface(color = palette.cardBg, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(rule.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { previewRule = rule }) {
-                                Icon(Icons.Outlined.PlayArrow, "Preview & Run", tint = palette.accent)
-                            }
-                            IconButton(onClick = { viewModel.deleteSmartRule(rule.id) }) {
-                                Icon(Icons.Outlined.DeleteOutline, "Delete", tint = palette.secondaryText)
-                            }
-                        }
-                        Text("Filter: *.${rule.extensionFilter.ifEmpty { "*" }}", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                        Text("${rule.sourcePath} -> ${rule.destinationPath}", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                    }
-                }
-            }
-        }
-    }
-
-    var pickSourceFolder by remember { mutableStateOf(false) }
-    var pickDestFolder by remember { mutableStateOf(false) }
-
-    if (showCreate) {
-        AlertDialog(
-            onDismissRequest = { showCreate = false },
-            title = { Text("Create Organization Rule") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(ruleName, { ruleName = it }, label = { Text("Rule Name") })
-                    OutlinedTextField(extFilter, { extFilter = it }, label = { Text("Extension (e.g. pdf, jpg)") })
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(srcPath, { srcPath = it }, label = { Text("Source Folder") }, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { pickSourceFolder = true }) { Text("Browse") }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(dstPath, { dstPath = it }, label = { Text("Destination Folder") }, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { pickDestFolder = true }) { Text("Browse") }
-                    }
+        AnimatedContent(
+            targetState = stateCode,
+            transitionSpec = {
+                if (motion.effectivelyReduced) {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                } else {
+                    fadeIn(motion.fastTween(160)) togetherWith fadeOut(motion.fastTween(110))
                 }
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.addSmartRule(
-                        SmartRule(
-                            id = UUID.randomUUID().toString(),
-                            name = ruleName,
-                            extensionFilter = extFilter,
-                            categoryFilter = null,
-                            minSizeKb = 0L,
-                            sourcePath = srcPath,
-                            destinationPath = dstPath,
-                        )
+            label = "timelineState",
+            modifier = Modifier.weight(1f),
+        ) { state ->
+            when (state) {
+                0 -> {
+                    if (showDelayedLoader) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            NineDotLoadingIndicator(size = 26.dp, label = "Building timeline...")
+                        }
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize())
+                    }
+                }
+                1 -> {
+                    FileNodeEmptyState(
+                        icon = Icons.Outlined.Schedule,
+                        title = "No recent file activity",
+                        subtitle = "Choose another folder or add files to see your chronological timeline.",
                     )
-                    showCreate = false
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancel") } },
-        )
-    }
-
-    if (pickSourceFolder) {
-        com.example.ui.components.DeviceFolderPickerDialog(
-            viewModel = viewModel,
-            initialPath = srcPath,
-            title = "Select Source Folder",
-            onDismiss = { pickSourceFolder = false },
-            onFolderSelected = { srcPath = it; pickSourceFolder = false },
-        )
-    }
-
-    if (pickDestFolder) {
-        com.example.ui.components.DeviceFolderPickerDialog(
-            viewModel = viewModel,
-            initialPath = dstPath,
-            title = "Select Destination Folder",
-            onDismiss = { pickDestFolder = false },
-            onFolderSelected = { dstPath = it; pickDestFolder = false },
-        )
-    }
-
-    if (previewRule != null) {
-        val rule = previewRule!!
-        val matches = remember(rule) { viewModel.previewSmartRuleMatches(rule) }
-        AlertDialog(
-            onDismissRequest = { previewRule = null },
-            title = { Text("Preview '${rule.name}'") },
-            text = {
-                Text("${matches.size} file(s) will be moved from ${rule.sourcePath} to ${rule.destinationPath}.")
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = matches.isNotEmpty(),
-                    onClick = {
-                        viewModel.executeSmartRule(rule)
-                        previewRule = null
-                    },
-                ) { Text("Apply Move", color = palette.accent) }
-            },
-            dismissButton = { TextButton(onClick = { previewRule = null }) { Text("Cancel") } },
-        )
+                }
+                else -> {
+                    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        grouped.forEach { (dateLabel, list) ->
+                            item(key = "hdr_$dateLabel") { SectionHeaderLabel(dateLabel) }
+                            items(list, key = { it.path }) { item ->
+                                Column(modifier = Modifier.animateItem()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .pressScale(pressedScale = 0.985f)
+                                            .clickable { onOpenFileViewer(item.path) }
+                                            .padding(vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(item.name, style = MaterialTheme.typography.titleSmall, color = palette.primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(item.parentPath, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Text(FormatUtils.formatBytes(item.sizeBytes), style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                                    }
+                                    HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -601,42 +379,89 @@ fun RecycleBinScreen(
     onBack: () -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     val entries by viewModel.recycleBin.collectAsStateWithLifecycle()
 
-    Column(modifier = Modifier.fillMaxSize().background(palette.primaryBg)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .fileNodeSharedBounds("tool_container_recycle_bin", cornerRadius = 0.dp)
+            .background(palette.primaryBg),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = palette.primaryText) }
-            Text("Recycle Bin", style = MaterialTheme.typography.headlineMedium, color = palette.primaryText, modifier = Modifier.weight(1f))
-            if (entries.isNotEmpty()) {
-                TextButton(onClick = { viewModel.emptyRecycleBin() }) {
+            IconButton(onClick = onBack, modifier = Modifier.pressScale()) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = palette.primaryText)
+            }
+            Text(
+                "Recycle Bin",
+                style = MaterialTheme.typography.headlineMedium,
+                color = palette.primaryText,
+                modifier = Modifier
+                    .weight(1f)
+                    .fileNodeSharedElement("tool_title_recycle_bin"),
+            )
+            AnimatedVisibility(
+                visible = entries.isNotEmpty(),
+                enter = fadeIn(motion.fastTween(140)),
+                exit = fadeOut(motion.fastTween(100)),
+            ) {
+                TextButton(
+                    onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.emptyRecycleBin()
+                    },
+                    modifier = Modifier.pressScale(),
+                ) {
                     Text("Empty", color = palette.accent)
                 }
             }
         }
-        if (entries.isEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(Icons.Outlined.DeleteOutline, null, tint = palette.secondaryText, modifier = Modifier.size(38.dp))
-                Spacer(modifier = Modifier.height(8.dp))
-                Text("Recycle Bin is empty", style = MaterialTheme.typography.titleMedium)
-            }
-        } else {
-            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(entries, key = { it.id }) { entry ->
-                    Surface(color = palette.cardBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(entry.originalName, style = MaterialTheme.typography.titleSmall)
-                                Text("${FormatUtils.formatBytes(entry.sizeBytes)} · Deleted ${FormatUtils.formatShortDate(entry.deletedAt)}", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                            }
-                            IconButton(onClick = { viewModel.restoreRecycleBinEntry(entry) }) {
-                                Icon(Icons.Outlined.RestoreFromTrash, "Restore", tint = palette.primaryText)
+        AnimatedContent(
+            targetState = entries.isEmpty(),
+            transitionSpec = {
+                if (motion.effectivelyReduced) {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                } else {
+                    fadeIn(motion.fastTween(160)) togetherWith fadeOut(motion.fastTween(110))
+                }
+            },
+            label = "recycleBinState",
+            modifier = Modifier.weight(1f),
+        ) { isEmpty ->
+            if (isEmpty) {
+                FileNodeEmptyState(
+                    icon = Icons.Outlined.DeleteOutline,
+                    title = "Recycle Bin is empty",
+                    subtitle = "Files moved to trash appear here until restored or permanently cleared.",
+                )
+            } else {
+                LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(entries, key = { it.id }) { entry ->
+                        Surface(
+                            color = palette.cardBg,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem(),
+                        ) {
+                            Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.originalName, style = MaterialTheme.typography.titleSmall)
+                                    Text("${FormatUtils.formatBytes(entry.sizeBytes)} · Deleted ${FormatUtils.formatShortDate(entry.deletedAt)}", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.restoreRecycleBinEntry(entry)
+                                    },
+                                    modifier = Modifier.pressScale(),
+                                ) {
+                                    Icon(Icons.Outlined.RestoreFromTrash, "Restore", tint = palette.primaryText)
+                                }
                             }
                         }
                     }
@@ -652,6 +477,7 @@ fun WorkspacesScreen(
     onBack: () -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     var name by remember { mutableStateOf("") }
 
@@ -666,21 +492,47 @@ fun WorkspacesScreen(
                         name = ""
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = palette.darkSurface, contentColor = palette.onDarkSurface),
+                    modifier = Modifier.pressScale(),
                 ) { Text("Save") }
             }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(prefs.workspaces, key = { it.id }) { ws ->
-                    Surface(
-                        color = palette.cardBg,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            viewModel.restoreWorkspace(ws)
-                            onBack()
-                        },
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text(ws.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text("${ws.tabPaths.size} tab(s) · ${FormatUtils.formatFullDateTime(ws.savedAt)}", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+            AnimatedContent(
+                targetState = prefs.workspaces.isEmpty(),
+                transitionSpec = {
+                    if (motion.effectivelyReduced) {
+                        fadeIn(snap()) togetherWith fadeOut(snap())
+                    } else {
+                        fadeIn(motion.fastTween(160)) togetherWith fadeOut(motion.fastTween(110))
+                    }
+                },
+                label = "workspacesListState",
+                modifier = Modifier.weight(1f),
+            ) { isEmpty ->
+                if (isEmpty) {
+                    FileNodeEmptyState(
+                        icon = Icons.Outlined.ViewCarousel,
+                        title = "No saved workspaces",
+                        subtitle = "Save open Explorer tabs and layout so you can restore them in one tap.",
+                    )
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(prefs.workspaces, key = { it.id }) { ws ->
+                            Surface(
+                                color = palette.cardBg,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem()
+                                    .pressScale()
+                                    .clickable {
+                                        viewModel.restoreWorkspace(ws)
+                                        onBack()
+                                    },
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Text(ws.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("${ws.tabPaths.size} tab(s) · ${FormatUtils.formatFullDateTime(ws.savedAt)}", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                                }
+                            }
                         }
                     }
                 }
@@ -695,7 +547,10 @@ fun TerminalUtilityScreen(
     onBack: () -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val logListState = rememberLazyListState()
     var cwd by remember { mutableStateOf(viewModel.defaultAccessibleRoot()) }
+    var showFolderPicker by remember { mutableStateOf(false) }
     var commandInput by remember { mutableStateOf("") }
     var outputLog by remember {
         mutableStateOf(
@@ -704,6 +559,16 @@ fun TerminalUtilityScreen(
                 "Commands: help, pwd, ls, cd <dir>, stat <file>, cat <file>, mkdir <dir>, df, uname, clear",
             )
         )
+    }
+
+    LaunchedEffect(outputLog.size) {
+        if (outputLog.isNotEmpty()) {
+            if (motion.effectivelyReduced) {
+                logListState.scrollToItem(outputLog.lastIndex)
+            } else {
+                logListState.animateScrollToItem(outputLog.lastIndex)
+            }
+        }
     }
 
     fun execute(cmdLine: String) {
@@ -757,20 +622,54 @@ fun TerminalUtilityScreen(
         outputLog = (outputLog + "$ $cmdLine" + reply).takeLast(120)
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(palette.darkSurface)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .fileNodeSharedBounds("tool_container_terminal", cornerRadius = 0.dp)
+            .background(palette.darkSurface),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = palette.onDarkSurface) }
-            Text("Terminal · ${File(cwd).name}", style = MaterialTheme.typography.titleMedium, color = palette.onDarkSurface)
+            IconButton(onClick = onBack, modifier = Modifier.pressScale()) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = palette.onDarkSurface)
+            }
+            Text(
+                text = "Terminal · ${File(cwd).name.ifEmpty { cwd }}",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.onDarkSurface,
+                modifier = Modifier
+                    .weight(1f)
+                    .fileNodeSharedElement("tool_title_terminal"),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            OutlinedButton(
+                onClick = { showFolderPicker = true },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .pressScale()
+                    .testTag("terminal_cwd_picker_button"),
+            ) {
+                Icon(Icons.Outlined.Folder, null, tint = palette.onDarkSurface, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Folder", color = palette.onDarkSurface, style = MaterialTheme.typography.labelSmall)
+            }
         }
         LazyColumn(
+            state = logListState,
             modifier = Modifier.weight(1f).padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             items(outputLog) { line ->
-                Text(line, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, color = palette.onDarkSurface)
+                Text(
+                    line,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.onDarkSurface,
+                    modifier = Modifier.animateItem(),
+                )
             }
         }
         Row(
@@ -791,21 +690,61 @@ fun TerminalUtilityScreen(
                     commandInput = ""
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = PureWhite),
+                modifier = Modifier.pressScale(),
             ) { Text("Run") }
         }
+    }
+
+    if (showFolderPicker) {
+        UniversalFilePickerSheet(
+            viewModel = viewModel,
+            config = ToolPickerPresets.terminalCwd(),
+            initialDirectory = cwd,
+            onDismiss = { showFolderPicker = false },
+            onConfirmSelection = { chosen ->
+                showFolderPicker = false
+                chosen.firstOrNull()?.let { dir ->
+                    cwd = dir
+                    outputLog = (outputLog + "$ cd \"$dir\"" + "-> $dir").takeLast(120)
+                }
+            },
+        )
     }
 }
 
 @Composable
-fun SimpleToolTopBar(title: String, onBack: () -> Unit) {
+fun SimpleToolTopBar(
+    title: String,
+    onBack: () -> Unit,
+    sharedKey: String? = null,
+    trailingContent: @Composable RowScope.() -> Unit = {},
+) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) {
+        IconButton(
+            onClick = {
+                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onBack()
+            },
+            modifier = Modifier.pressScale(),
+        ) {
             Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = palette.primaryText)
         }
-        Text(title, style = MaterialTheme.typography.headlineMedium, color = palette.primaryText)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineMedium,
+            color = palette.primaryText,
+            modifier = Modifier
+                .weight(1f)
+                .then(if (sharedKey != null) Modifier.fileNodeSharedElement("tool_title_$sharedKey") else Modifier),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        trailingContent()
     }
 }

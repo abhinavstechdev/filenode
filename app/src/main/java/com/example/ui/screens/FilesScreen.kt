@@ -1,6 +1,21 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,13 +35,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -34,26 +52,32 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FileCopy
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Hexagon
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -70,7 +94,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,8 +107,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,9 +123,19 @@ import com.example.data.model.ListDensity
 import com.example.data.model.SortField
 import com.example.data.model.ViewMode
 import com.example.ui.FileNodeViewModel
+import com.example.ui.components.AnimatedCountLabel
+import com.example.ui.components.FileNodeAnimatedChip
+import com.example.ui.components.FileNodeEmptyState
+import com.example.ui.components.MinimalSkeletonRow
+import com.example.ui.components.NineDotLoadingIndicator
 import com.example.ui.components.iconForFile
+import com.example.ui.components.pressScale
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
+import com.example.ui.theme.fileNodeSharedBounds
+import com.example.ui.theme.fileNodeSharedElement
 import com.example.util.FormatUtils
+import kotlinx.coroutines.delay
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -109,6 +148,12 @@ fun FilesScreen(
     onOpenArchiveBrowser: (String) -> Unit,
     onOpenCreateArchive: (List<String>) -> Unit,
     onOpenBatchRename: (List<String>) -> Unit,
+    onOpenCompare: (List<String>) -> Unit = {},
+    onOpenSplitMerge: (List<String>) -> Unit = {},
+    onOpenChecksum: (List<String>) -> Unit = {},
+    onOpenMetadataStrip: (List<String>) -> Unit = {},
+    onOpenHexViewer: (String) -> Unit = {},
+    onOpenTextEditor: (String) -> Unit = {},
     onOpenRecycleBin: () -> Unit,
     onOpenWorkspaceManager: () -> Unit,
     onRequestAllFilesPermission: () -> Unit,
@@ -116,6 +161,8 @@ fun FilesScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
     val activeIdx by viewModel.activeTabIndex.collectAsStateWithLifecycle()
@@ -128,6 +175,7 @@ fun FilesScreen(
     val hasAllAccess by viewModel.hasAllFilesAccess.collectAsStateWithLifecycle()
     val secondaryPath by viewModel.secondaryPanePath.collectAsStateWithLifecycle()
     val secondaryItems by viewModel.secondaryPaneItems.collectAsStateWithLifecycle()
+    val navDirection by viewModel.folderNavDirection.collectAsStateWithLifecycle()
 
     var showLocationsSheet by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -151,128 +199,195 @@ fun FilesScreen(
     val currentPath = activeTab?.path ?: viewModel.defaultAccessibleRoot()
     val currentItems = activeTab?.items ?: emptyList()
 
+    // Delay loading indicator >120ms so fast folder switches never flash spinners
+    var showDelayedLoader by remember { mutableStateOf(false) }
+    LaunchedEffect(activeTab?.isLoading, currentPath) {
+        if (activeTab?.isLoading == true) {
+            delay(130L)
+            showDelayedLoader = true
+        } else {
+            showDelayedLoader = false
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
+            .fileNodeSharedBounds("bento_container_files", cornerRadius = 0.dp)
             .background(palette.primaryBg)
     ) {
-        // Explorer Header or Contextual Selection Bar
-        if (selectedPaths.isNotEmpty()) {
-            val selectedSize = currentItems.filter { it.path in selectedPaths }.sumOf { it.sizeBytes }
-            Surface(
-                color = palette.darkSurface,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { viewModel.clearSelection() }) {
-                            Icon(Icons.Outlined.Close, "Clear selection", tint = palette.onDarkSurface)
+        // Animated Explorer Header <-> Contextual Selection Bar
+        AnimatedContent(
+            targetState = selectedPaths.isNotEmpty(),
+            transitionSpec = {
+                if (motion.effectivelyReduced) {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                } else {
+                    (fadeIn(motion.fastTween(180)) + slideInVertically(motion.precisionSpring()) { -it / 4 })
+                        .togetherWith(fadeOut(motion.fastTween(120)) + slideOutVertically(motion.fastTween(140)) { -it / 4 })
+                }
+            },
+            label = "filesHeaderSelectionTransition",
+        ) { isSelecting ->
+            if (isSelecting) {
+                val selectedSize = currentItems.filter { it.path in selectedPaths }.sumOf { it.sizeBytes }
+                Surface(
+                    color = palette.darkSurface,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { viewModel.clearSelection() }) {
+                                Icon(Icons.Outlined.Close, "Clear selection", tint = palette.onDarkSurface)
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                AnimatedCountLabel(
+                                    count = selectedPaths.size,
+                                    suffix = " selected",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.onDarkSurface,
+                                )
+                                Text(
+                                    text = FormatUtils.formatBytes(selectedSize),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.onDarkSurfaceSecondary,
+                                )
+                            }
+                            IconButton(onClick = { viewModel.selectAllInActiveTab() }) {
+                                Icon(Icons.Outlined.SelectAll, "Select all", tint = palette.onDarkSurface)
+                            }
+                            IconButton(onClick = { viewModel.invertSelectionInActiveTab() }) {
+                                Icon(Icons.Outlined.CheckBox, "Invert selection", tint = palette.onDarkSurface)
+                            }
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${selectedPaths.size} selected",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = palette.onDarkSurface,
-                            )
-                            Text(
-                                text = FormatUtils.formatBytes(selectedSize),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.onDarkSurfaceSecondary,
-                            )
-                        }
-                        IconButton(onClick = { viewModel.selectAllInActiveTab() }) {
-                            Icon(Icons.Outlined.SelectAll, "Select all", tint = palette.onDarkSurface)
-                        }
-                        IconButton(onClick = { viewModel.invertSelectionInActiveTab() }) {
-                            Icon(Icons.Outlined.CheckBox, "Invert selection", tint = palette.onDarkSurface)
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        SelectionActionChip("Copy", Icons.Outlined.ContentCopy) {
-                            viewModel.copyToClipboard(selectedPaths.toList(), isCut = false)
-                        }
-                        SelectionActionChip("Move", Icons.Outlined.ContentCut) {
-                            viewModel.copyToClipboard(selectedPaths.toList(), isCut = true)
-                        }
-                        SelectionActionChip("Compress", Icons.Outlined.Archive) {
-                            val list = selectedPaths.toList()
-                            viewModel.clearSelection()
-                            onOpenCreateArchive(list)
-                        }
-                        SelectionActionChip("Rename", Icons.Outlined.DriveFileRenameOutline) {
-                            val list = selectedPaths.toList()
-                            viewModel.clearSelection()
-                            onOpenBatchRename(list)
-                        }
-                        SelectionActionChip("Vault", Icons.Outlined.Lock) {
-                            viewModel.importToVault(selectedPaths.toList(), deleteOriginal = false)
-                            viewModel.clearSelection()
-                        }
-                        SelectionActionChip("Share", Icons.Outlined.Share) {
-                            viewModel.launchIntentSafely(viewModel.fileEngine.buildShareIntent(selectedPaths.toList()))
-                        }
-                        SelectionActionChip("Delete", Icons.Outlined.DeleteOutline) {
-                            deleteConfirmPaths = selectedPaths.toList()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            SelectionActionChip("Copy", Icons.Outlined.ContentCopy) {
+                                viewModel.copyToClipboard(selectedPaths.toList(), isCut = false)
+                            }
+                            SelectionActionChip("Move", Icons.Outlined.ContentCut) {
+                                viewModel.copyToClipboard(selectedPaths.toList(), isCut = true)
+                            }
+                            SelectionActionChip("Compress", Icons.Outlined.Archive) {
+                                val list = selectedPaths.toList()
+                                viewModel.clearSelection()
+                                onOpenCreateArchive(list)
+                            }
+                            SelectionActionChip("Rename", Icons.Outlined.DriveFileRenameOutline) {
+                                val list = selectedPaths.toList()
+                                viewModel.clearSelection()
+                                onOpenBatchRename(list)
+                            }
+                            if (selectedPaths.size == 2) {
+                                SelectionActionChip("Compare", Icons.Outlined.CompareArrows) {
+                                    val list = selectedPaths.toList()
+                                    viewModel.clearSelection()
+                                    onOpenCompare(list)
+                                }
+                            }
+                            val selectedPartFiles = selectedPaths.filter { com.example.ui.components.UniversalSelectionValidator.isPartFile(it) }
+                            if (selectedPartFiles.isNotEmpty()) {
+                                SelectionActionChip("Merge", Icons.Outlined.FileCopy) {
+                                    viewModel.clearSelection()
+                                    onOpenSplitMerge(selectedPartFiles)
+                                }
+                            }
+                            val selectedRegularFiles = selectedPaths.filter { File(it).isFile }
+                            if (selectedRegularFiles.isNotEmpty()) {
+                                SelectionActionChip("Checksum", Icons.Outlined.Tag) {
+                                    viewModel.clearSelection()
+                                    onOpenChecksum(selectedRegularFiles)
+                                }
+                            }
+                            val selectedImages = selectedPaths.filter {
+                                File(it).extension.lowercase() in com.example.ui.components.UniversalSelectionValidator.imageMetadataExtensionSet()
+                            }
+                            if (selectedImages.isNotEmpty()) {
+                                SelectionActionChip("Strip EXIF", Icons.Outlined.Security) {
+                                    viewModel.clearSelection()
+                                    onOpenMetadataStrip(selectedImages)
+                                }
+                            }
+                            SelectionActionChip("Vault", Icons.Outlined.Lock) {
+                                viewModel.importToVault(selectedPaths.toList(), deleteOriginal = false)
+                                viewModel.clearSelection()
+                            }
+                            SelectionActionChip("Share", Icons.Outlined.Share) {
+                                viewModel.launchIntentSafely(viewModel.fileEngine.buildShareIntent(selectedPaths.toList()))
+                            }
+                            SelectionActionChip("Delete", Icons.Outlined.DeleteOutline) {
+                                deleteConfirmPaths = selectedPaths.toList()
+                            }
                         }
                     }
                 }
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                 IconButton(
                     onClick = { showLocationsSheet = true },
                     modifier = Modifier.testTag("files_locations_button"),
                 ) {
                     Icon(Icons.Outlined.Menu, "Storage locations", tint = palette.primaryText)
                 }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { showLocationsSheet = true }
-                        .padding(horizontal = 4.dp),
-                ) {
-                    Text(
-                        text = "Files",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = palette.primaryText,
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = activeTab?.title ?: "Storage",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.secondaryText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(
-                            imageVector = Icons.Outlined.ChevronRight,
-                            contentDescription = null,
-                            tint = palette.secondaryText,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-                if (clipboard.paths.isNotEmpty()) {
-                    IconButton(
-                        onClick = { viewModel.pasteClipboard(currentPath) },
-                        modifier = Modifier.testTag("files_paste_button"),
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { showLocationsSheet = true }
+                            .padding(horizontal = 4.dp),
                     ) {
-                        Icon(Icons.Outlined.ContentPaste, "Paste", tint = palette.accent)
+                        Text(
+                            text = "Files",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = palette.primaryText,
+                            modifier = Modifier.fileNodeSharedElement("bento_title_files"),
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = activeTab?.title ?: "Storage",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.ChevronRight,
+                                contentDescription = null,
+                                tint = palette.secondaryText,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
-                }
-                IconButton(onClick = onOpenSearch, modifier = Modifier.testTag("files_search_button")) {
-                    Icon(Icons.Outlined.Search, "Search", tint = palette.primaryText)
-                }
+                    AnimatedVisibility(
+                        visible = clipboard.paths.isNotEmpty(),
+                        enter = fadeIn(motion.fastTween(150)),
+                        exit = fadeOut(motion.fastTween(110)),
+                    ) {
+                        IconButton(
+                            onClick = { viewModel.pasteClipboard(currentPath) },
+                            modifier = Modifier
+                                .pressScale()
+                                .testTag("files_paste_button"),
+                        ) {
+                            Icon(Icons.Outlined.ContentPaste, "Paste", tint = palette.accent)
+                        }
+                    }
+                    IconButton(
+                        onClick = onOpenSearch,
+                        modifier = Modifier
+                            .fileNodeSharedBounds("search_bar_shared", cornerRadius = 20.dp)
+                            .testTag("files_search_button"),
+                    ) {
+                        Icon(Icons.Outlined.Search, "Search", tint = palette.primaryText)
+                    }
                 Box {
                     IconButton(onClick = { showOverflowMenu = true }, modifier = Modifier.testTag("files_overflow_button")) {
                         Icon(Icons.Outlined.MoreVert, "More", tint = palette.primaryText)
@@ -334,23 +449,43 @@ fun FilesScreen(
                         )
                     }
                 }
+                }
             }
         }
 
         // Folder Tabs Bar if > 1 tab
-        if (tabs.size > 1) {
+        AnimatedVisibility(
+            visible = tabs.size > 1,
+            enter = expandVertically(motion.precisionSpring()) + fadeIn(motion.fastTween(150)),
+            exit = shrinkVertically(motion.fastTween(140)) + fadeOut(motion.fastTween(100)),
+        ) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                itemsIndexed(tabs) { idx, tab ->
+                itemsIndexed(tabs, key = { idx, t -> "${t.id}_$idx" }) { idx, tab ->
                     val selected = idx == activeIdx
+                    val tabBg by animateColorAsState(
+                        targetValue = if (selected) palette.activeChipBg else palette.cardBg,
+                        animationSpec = if (motion.effectivelyReduced) snap() else motion.fastTween(150),
+                        label = "tabBg",
+                    )
+                    val tabFg by animateColorAsState(
+                        targetValue = if (selected) palette.activeChipText else palette.primaryText,
+                        animationSpec = if (motion.effectivelyReduced) snap() else motion.fastTween(150),
+                        label = "tabFg",
+                    )
                     Surface(
-                        color = if (selected) palette.activeChipBg else palette.cardBg,
+                        color = tabBg,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
+                            .animateItem()
+                            .pressScale()
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { viewModel.switchTab(idx) },
+                            .clickable {
+                                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.switchTab(idx)
+                            },
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -359,7 +494,7 @@ fun FilesScreen(
                             Text(
                                 text = tab.title,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) palette.activeChipText else palette.primaryText,
+                                color = tabFg,
                             )
                             if (tabs.size > 1) {
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -378,34 +513,48 @@ fun FilesScreen(
             }
         }
 
-        // Breadcrumb Navigation
+        // Fixed-height animated Breadcrumb Navigation
         val pathSegments = remember(currentPath) { buildBreadcrumbs(currentPath) }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            pathSegments.forEachIndexed { idx, (label, segPath) ->
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = if (idx == pathSegments.lastIndex) FontWeight.SemiBold else FontWeight.Normal,
-                    ),
-                    color = if (idx == pathSegments.lastIndex) palette.primaryText else palette.secondaryText,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { viewModel.navigateToPath(segPath) }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
-                if (idx < pathSegments.lastIndex) {
-                    Icon(
-                        imageVector = Icons.Outlined.ChevronRight,
-                        contentDescription = null,
-                        tint = palette.secondaryText,
-                        modifier = Modifier.size(14.dp),
+        AnimatedContent(
+            targetState = pathSegments,
+            transitionSpec = {
+                if (motion.effectivelyReduced) {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                } else {
+                    fadeIn(motion.fastTween(160)) togetherWith fadeOut(motion.fastTween(120))
+                }
+            },
+            label = "breadcrumbTransition",
+        ) { segments ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(30.dp)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                segments.forEachIndexed { idx, (label, segPath) ->
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (idx == segments.lastIndex) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (idx == segments.lastIndex) palette.primaryText else palette.secondaryText,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { viewModel.navigateToPath(segPath) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                     )
+                    if (idx < segments.lastIndex) {
+                        Icon(
+                            imageVector = Icons.Outlined.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.secondaryText,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
         }
@@ -416,29 +565,21 @@ fun FilesScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(FileCategory.entries) { cat ->
-                val isSelected = cat == selectedCategory
-                Surface(
-                    color = if (isSelected) palette.activeChipBg else palette.cardBg,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable { viewModel.selectCategory(cat) }
-                        .testTag("filter_chip_${cat.name.lowercase()}"),
-                ) {
-                    Text(
-                        text = cat.label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (isSelected) palette.activeChipText else palette.primaryText,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                    )
-                }
+                FileNodeAnimatedChip(
+                    label = cat.label,
+                    selected = cat == selectedCategory,
+                    onClick = { viewModel.selectCategory(cat) },
+                    testTag = "filter_chip_${cat.name.lowercase()}",
+                )
             }
         }
 
         // Permission restriction notice if needed
-        if (!hasAllAccess) {
+        AnimatedVisibility(
+            visible = !hasAllAccess,
+            enter = expandVertically(motion.precisionSpring()) + fadeIn(motion.fastTween(150)),
+            exit = shrinkVertically(motion.fastTween(140)) + fadeOut(motion.fastTween(100)),
+        ) {
             Surface(
                 color = palette.secondaryBg,
                 shape = RoundedCornerShape(14.dp),
@@ -456,253 +597,336 @@ fun FilesScreen(
                         color = palette.secondaryText,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = onRequestAllFilesPermission) {
+                    TextButton(onClick = onRequestAllFilesPermission, modifier = Modifier.pressScale()) {
                         Text("Settings", color = palette.accent)
                     }
-                    TextButton(onClick = onRequestSafTreePicker) {
+                    TextButton(onClick = onRequestSafTreePicker, modifier = Modifier.pressScale()) {
                         Text("Pick Folder", color = palette.primaryText)
                     }
                 }
             }
         }
 
-        // Main File Area (Dual Panel, Grid, or Swiss List)
-        Box(modifier = Modifier.weight(1f)) {
-            if (activeTab?.isLoading == true) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        LinearProgressIndicator(
-                            color = palette.accent,
-                            trackColor = palette.divider,
-                            modifier = Modifier.width(140.dp),
-                        )
+        // Main File Area (Dual Panel, Grid, or Swiss List) with PullToRefresh + Directional Folder Transition
+        PullToRefreshBox(
+            isRefreshing = activeTab?.isLoading == true && showDelayedLoader && currentItems.isNotEmpty(),
+            onRefresh = { viewModel.loadActiveTab() },
+            modifier = Modifier.weight(1f),
+        ) {
+            AnimatedContent(
+                targetState = currentPath,
+                transitionSpec = {
+                    if (motion.effectivelyReduced || navDirection == 0) {
+                        fadeIn(motion.fastTween(140)) togetherWith fadeOut(motion.fastTween(100))
+                    } else {
+                        val enterSlide = slideInHorizontally(motion.precisionSpring()) { width ->
+                            (width * 0.22f * navDirection).toInt()
+                        } + fadeIn(motion.fastTween(180))
+                        val exitSlide = slideOutHorizontally(motion.fastTween(160)) { width ->
+                            (-width * 0.14f * navDirection).toInt()
+                        } + fadeOut(motion.fastTween(120))
+                        enterSlide togetherWith exitSlide
+                    }
+                },
+                label = "folderNavigationSlide",
+            ) { folderPath ->
+                val savedPos = remember(folderPath) { viewModel.getFolderScrollPosition(folderPath) }
+                val listState = remember(folderPath) {
+                    LazyListState(savedPos.first, savedPos.second)
+                }
+                val gridState = remember(folderPath) {
+                    LazyGridState(savedPos.first, savedPos.second)
+                }
+                DisposableEffect(folderPath) {
+                    onDispose {
+                        if (prefs.viewMode == ViewMode.GRID || prefs.viewMode == ViewMode.LARGE_GRID) {
+                            viewModel.saveFolderScrollPosition(
+                                folderPath,
+                                gridState.firstVisibleItemIndex,
+                                gridState.firstVisibleItemScrollOffset,
+                            )
+                        } else {
+                            viewModel.saveFolderScrollPosition(
+                                folderPath,
+                                listState.firstVisibleItemIndex,
+                                listState.firstVisibleItemScrollOffset,
+                            )
+                        }
+                    }
+                }
+
+                val paneState = when {
+                    activeTab?.isLoading == true && currentItems.isEmpty() -> 0
+                    activeTab?.error != null -> 1
+                    currentItems.isEmpty() -> 2
+                    prefs.viewMode == ViewMode.DUAL_PANEL -> 3
+                    prefs.viewMode == ViewMode.GRID || prefs.viewMode == ViewMode.LARGE_GRID -> 4
+                    else -> 5
+                }
+                AnimatedContent(
+                    targetState = paneState,
+                    transitionSpec = {
+                        if (motion.effectivelyReduced) {
+                            fadeIn(snap()) togetherWith fadeOut(snap())
+                        } else {
+                            fadeIn(motion.fastTween(160)) togetherWith fadeOut(motion.fastTween(110))
+                        }
+                    },
+                    label = "filesViewContentState",
+                ) { state ->
+                if (state == 0) {
+                    if (showDelayedLoader) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Spacer(modifier = Modifier.height(24.dp))
+                            NineDotLoadingIndicator(size = 28.dp, label = "Reading directory...")
+                            Spacer(modifier = Modifier.height(16.dp))
+                            repeat(5) { MinimalSkeletonRow() }
+                        }
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize())
+                    }
+                } else if (state == 1 && activeTab?.error != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(Icons.Outlined.Lock, null, tint = palette.accent, modifier = Modifier.size(36.dp))
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text("Reading directory...", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                    }
-                }
-            } else if (activeTab?.error != null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(Icons.Outlined.Lock, null, tint = palette.accent, modifier = Modifier.size(36.dp))
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Access Restricted",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = palette.primaryText,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = activeTab.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryText,
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!hasAllAccess) {
-                            TextButton(onClick = onRequestAllFilesPermission) {
-                                Text("Grant Permission", color = palette.accent)
-                            }
-                        } else {
-                            TextButton(onClick = { viewModel.navigateUp() }) {
-                                Text("Go Back", color = palette.accent)
-                            }
-                        }
-                        TextButton(onClick = onRequestSafTreePicker) {
-                            Text("Pick Folder (SAF)", color = palette.primaryText)
-                        }
-                        val ownAppData = context.getExternalFilesDir(null)?.parentFile
-                        if (currentPath.contains("/Android/data") && ownAppData != null && ownAppData.canRead()) {
-                            TextButton(onClick = { viewModel.navigateToPath(ownAppData.absolutePath) }) {
-                                Text("FileNode Data")
-                            }
-                        } else {
-                            TextButton(onClick = { viewModel.navigateToPath(viewModel.fileEngine.getAppWorkspaceDir().absolutePath) }) {
-                                Text("Workspace")
-                            }
-                        }
-                    }
-                }
-            } else if (currentItems.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(Icons.Outlined.Folder, null, tint = palette.secondaryText, modifier = Modifier.size(38.dp))
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("No files in this view", style = MaterialTheme.typography.titleMedium, color = palette.primaryText)
-                    Text(
-                        text = "Create a folder or adjust your category filter.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryText,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    TextButton(onClick = { newFolderDialog = true }) {
-                        Text("Create Folder", color = palette.accent)
-                    }
-                }
-            } else if (prefs.viewMode == ViewMode.DUAL_PANEL) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    LazyColumn(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        items(currentItems, key = { it.path }) { item ->
-                            FileListRow(
-                                item = item,
-                                density = ListDensity.COMPACT,
-                                showThumbnails = prefs.showThumbnails,
-                                showExtensions = prefs.showExtensions,
-                                isSelected = item.path in selectedPaths,
-                                onClick = {
-                                    if (item.isDirectory) viewModel.navigateToPath(item.path)
-                                    else openFileOrArchive(item, viewModel, onOpenFileViewer, onOpenArchiveBrowser)
-                                },
-                                onLongClick = { viewModel.toggleSelection(item.path) },
-                                onMoreClick = { contextItem = item },
-                            )
-                            HorizontalDivider(color = palette.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 12.dp))
-                        }
-                    }
-                    Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(palette.divider))
-                    Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(palette.secondaryBg)
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    File(secondaryPath).parentFile?.takeIf { it.canRead() }
-                                        ?.let { viewModel.navigateSecondaryPane(it.absolutePath) }
-                                },
-                                modifier = Modifier.size(28.dp),
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Up", tint = palette.primaryText, modifier = Modifier.size(16.dp))
-                            }
-                            Text(
-                                text = File(secondaryPath).name.ifEmpty { "Pane 2" },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.primaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        LazyColumn(modifier = Modifier.weight(1f)) {
-                            items(secondaryItems, key = { it.path }) { item ->
-                                FileListRow(
-                                    item = item,
-                                    density = ListDensity.COMPACT,
-                                    showThumbnails = false,
-                                    showExtensions = prefs.showExtensions,
-                                    isSelected = false,
-                                    onClick = {
-                                        if (item.isDirectory) viewModel.navigateSecondaryPane(item.path)
-                                        else openFileOrArchive(item, viewModel, onOpenFileViewer, onOpenArchiveBrowser)
-                                    },
-                                    onLongClick = {},
-                                    onMoreClick = { contextItem = item },
-                                )
-                                HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
-                            }
-                        }
-                    }
-                }
-            } else if (prefs.viewMode == ViewMode.GRID || prefs.viewMode == ViewMode.LARGE_GRID) {
-                val cols = if (prefs.viewMode == ViewMode.LARGE_GRID) 2 else 3
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(cols),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(currentItems, key = { it.path }) { item ->
-                        val selected = item.path in selectedPaths
-                        Surface(
-                            color = if (selected) palette.darkSurface else palette.cardBg,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .combinedClickable(
-                                    onClick = {
-                                        if (selectedPaths.isNotEmpty()) viewModel.toggleSelection(item.path)
-                                        else if (item.isDirectory) viewModel.navigateToPath(item.path)
-                                        else openFileOrArchive(item, viewModel, onOpenFileViewer, onOpenArchiveBrowser)
-                                    },
-                                    onLongClick = { viewModel.toggleSelection(item.path) },
-                                ),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                if (prefs.showThumbnails && item.category == FileCategory.IMAGES && !item.isDirectory) {
-                                    AsyncImage(
-                                        model = File(item.path),
-                                        contentDescription = item.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(if (cols == 2) 84.dp else 56.dp)
-                                            .clip(RoundedCornerShape(10.dp)),
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = iconForFile(item.isDirectory, item.category, item.extension),
-                                        contentDescription = item.name,
-                                        tint = if (selected) palette.onDarkSurface else palette.primaryText,
-                                        modifier = Modifier.size(34.dp),
-                                    )
+                        Text(
+                            text = "Access Restricted",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.primaryText,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = activeTab.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText,
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!hasAllAccess) {
+                                TextButton(onClick = onRequestAllFilesPermission) {
+                                    Text("Grant Permission", color = palette.accent)
                                 }
-                                Spacer(modifier = Modifier.height(8.dp))
+                            } else {
+                                TextButton(onClick = { viewModel.navigateUp() }) {
+                                    Text("Go Back", color = palette.accent)
+                                }
+                            }
+                            TextButton(onClick = onRequestSafTreePicker) {
+                                Text("Pick Folder (SAF)", color = palette.primaryText)
+                            }
+                            val ownAppData = context.getExternalFilesDir(null)?.parentFile
+                            if (currentPath.contains("/Android/data") && ownAppData != null && ownAppData.canRead()) {
+                                TextButton(onClick = { viewModel.navigateToPath(ownAppData.absolutePath) }) {
+                                    Text("FileNode Data")
+                                }
+                            } else {
+                                TextButton(onClick = { viewModel.navigateToPath(viewModel.fileEngine.getAppWorkspaceDir().absolutePath) }) {
+                                    Text("Workspace")
+                                }
+                            }
+                        }
+                    }
+                } else if (state == 2) {
+                    FileNodeEmptyState(
+                        icon = Icons.Outlined.Folder,
+                        title = "No files in this view",
+                        subtitle = "Create a folder or adjust your category filter.",
+                        actionLabel = "Create Folder",
+                        onAction = { newFolderDialog = true },
+                    )
+                } else if (state == 3) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        ) {
+                            items(currentItems, key = { it.path }) { item ->
+                                Column(modifier = Modifier.animateItem()) {
+                                    FileListRow(
+                                        item = item,
+                                        density = ListDensity.COMPACT,
+                                        showThumbnails = prefs.showThumbnails,
+                                        showExtensions = prefs.showExtensions,
+                                        isSelected = item.path in selectedPaths,
+                                        onClick = {
+                                            if (item.isDirectory) viewModel.navigateToPath(item.path)
+                                            else openFileOrArchive(item, viewModel, onOpenFileViewer, onOpenArchiveBrowser)
+                                        },
+                                        onLongClick = {
+                                            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            viewModel.toggleSelection(item.path)
+                                        },
+                                        onMoreClick = { contextItem = item },
+                                    )
+                                    HorizontalDivider(color = palette.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 12.dp))
+                                }
+                            }
+                        }
+                        Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(palette.divider))
+                        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(palette.secondaryBg)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        File(secondaryPath).parentFile?.takeIf { it.canRead() }
+                                            ?.let { viewModel.navigateSecondaryPane(it.absolutePath) }
+                                    },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Up", tint = palette.primaryText, modifier = Modifier.size(16.dp))
+                                }
                                 Text(
-                                    text = displayFileName(item, prefs.showExtensions),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                    color = if (selected) palette.onDarkSurface else palette.primaryText,
-                                    maxLines = 2,
+                                    text = File(secondaryPath).name.ifEmpty { "Pane 2" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.primaryText,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            LazyColumn(modifier = Modifier.weight(1f)) {
+                                items(secondaryItems, key = { it.path }) { item ->
+                                    Column(modifier = Modifier.animateItem()) {
+                                        FileListRow(
+                                            item = item,
+                                            density = ListDensity.COMPACT,
+                                            showThumbnails = false,
+                                            showExtensions = prefs.showExtensions,
+                                            isSelected = false,
+                                            onClick = {
+                                                if (item.isDirectory) viewModel.navigateSecondaryPane(item.path)
+                                                else openFileOrArchive(item, viewModel, onOpenFileViewer, onOpenArchiveBrowser)
+                                            },
+                                            onLongClick = {},
+                                            onMoreClick = { contextItem = item },
+                                        )
+                                        HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (prefs.viewMode == ViewMode.GRID || prefs.viewMode == ViewMode.LARGE_GRID) {
+                    val cols = if (prefs.viewMode == ViewMode.LARGE_GRID) 2 else 3
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Fixed(cols),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(currentItems, key = { it.path }) { item ->
+                            val selected = item.path in selectedPaths
+                            val cardBg by animateColorAsState(
+                                targetValue = if (selected) palette.darkSurface else palette.cardBg,
+                                animationSpec = if (motion.effectivelyReduced) snap() else motion.fastTween(160),
+                                label = "gridCardBg",
+                            )
+                            Surface(
+                                color = cardBg,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .animateItem()
+                                    .pressScale()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (selectedPaths.isNotEmpty()) viewModel.toggleSelection(item.path)
+                                            else if (item.isDirectory) viewModel.navigateToPath(item.path)
+                                            else openFileOrArchive(item, viewModel, onOpenFileViewer, onOpenArchiveBrowser)
+                                        },
+                                        onLongClick = {
+                                            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            viewModel.toggleSelection(item.path)
+                                        },
+                                    ),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    if (prefs.showThumbnails && item.category == FileCategory.IMAGES && !item.isDirectory) {
+                                        AsyncImage(
+                                            model = File(item.path),
+                                            contentDescription = item.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(if (cols == 2) 84.dp else 56.dp)
+                                                .clip(RoundedCornerShape(10.dp)),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = iconForFile(item.isDirectory, item.category, item.extension),
+                                            contentDescription = item.name,
+                                            tint = if (selected) palette.onDarkSurface else palette.primaryText,
+                                            modifier = Modifier.size(34.dp),
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = displayFileName(item, prefs.showExtensions),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = if (selected) palette.onDarkSurface else palette.primaryText,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 12.dp),
+                    ) {
+                        itemsIndexed(currentItems, key = { _, item -> item.path }) { idx, item ->
+                            Column(modifier = Modifier.animateItem()) {
+                                FileListRow(
+                                    item = item,
+                                    density = prefs.listDensity,
+                                    showThumbnails = prefs.showThumbnails,
+                                    showExtensions = prefs.showExtensions,
+                                    isSelected = item.path in selectedPaths,
+                                    onClick = {
+                                        if (selectedPaths.isNotEmpty()) {
+                                            viewModel.toggleSelection(item.path)
+                                        } else if (item.isDirectory) {
+                                            viewModel.navigateToPath(item.path)
+                                        } else {
+                                            openFileOrArchive(item, viewModel, onOpenFileViewer, onOpenArchiveBrowser)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        viewModel.toggleSelection(item.path)
+                                    },
+                                    onMoreClick = { contextItem = item },
+                                )
+                                if (idx < currentItems.lastIndex) {
+                                    HorizontalDivider(
+                                        color = palette.divider,
+                                        thickness = 0.6.dp,
+                                        modifier = Modifier.padding(horizontal = 20.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 12.dp),
-                ) {
-                    itemsIndexed(currentItems, key = { _, item -> item.path }) { idx, item ->
-                        FileListRow(
-                            item = item,
-                            density = prefs.listDensity,
-                            showThumbnails = prefs.showThumbnails,
-                            showExtensions = prefs.showExtensions,
-                            isSelected = item.path in selectedPaths,
-                            onClick = {
-                                if (selectedPaths.isNotEmpty()) {
-                                    viewModel.toggleSelection(item.path)
-                                } else if (item.isDirectory) {
-                                    viewModel.navigateToPath(item.path)
-                                } else {
-                                    openFileOrArchive(item, viewModel, onOpenFileViewer, onOpenArchiveBrowser)
-                                }
-                            },
-                            onLongClick = { viewModel.toggleSelection(item.path) },
-                            onMoreClick = { contextItem = item },
-                        )
-                        if (idx < currentItems.lastIndex) {
-                            HorizontalDivider(
-                                color = palette.divider,
-                                thickness = 0.6.dp,
-                                modifier = Modifier.padding(horizontal = 20.dp),
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -711,6 +935,11 @@ fun FilesScreen(
         if (prefs.showStorageFooter) {
             val primaryVol = volumes.firstOrNull { currentPath.startsWith(it.path) } ?: volumes.firstOrNull()
             if (primaryVol != null) {
+                val animatedVolProgress by animateFloatAsState(
+                    targetValue = (primaryVol.usedPercent / 100f).coerceIn(0f, 1f),
+                    animationSpec = if (motion.effectivelyReduced || !motion.allowChartAnimation) snap() else motion.precisionSpring(),
+                    label = "footerStorageProgress",
+                )
                 Surface(
                     color = palette.cardBg,
                     shape = RoundedCornerShape(18.dp),
@@ -750,7 +979,7 @@ fun FilesScreen(
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         LinearProgressIndicator(
-                            progress = { (primaryVol.usedPercent / 100f).coerceIn(0f, 1f) },
+                            progress = { animatedVolProgress },
                             color = palette.darkSurface,
                             trackColor = palette.divider,
                             strokeCap = StrokeCap.Round,
@@ -775,6 +1004,7 @@ fun FilesScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp),
             ) {
                 Text(
@@ -824,6 +1054,37 @@ fun FilesScreen(
                 ContextSheetAction("Compress", Icons.Outlined.Archive) {
                     contextItem = null
                     onOpenCreateArchive(listOf(item.path))
+                }
+                ContextSheetAction("Compare With...", Icons.Outlined.CompareArrows) {
+                    contextItem = null
+                    onOpenCompare(listOf(item.path))
+                }
+                if (!item.isDirectory) {
+                    val isPart = com.example.ui.components.UniversalSelectionValidator.isPartFile(item.name)
+                    ContextSheetAction(if (isPart) "Merge Split Parts" else "Split into Parts", Icons.Outlined.FileCopy) {
+                        contextItem = null
+                        onOpenSplitMerge(listOf(item.path))
+                    }
+                    ContextSheetAction("Generate Checksum", Icons.Outlined.Tag) {
+                        contextItem = null
+                        onOpenChecksum(listOf(item.path))
+                    }
+                    if (item.extension.lowercase() in com.example.ui.components.UniversalSelectionValidator.editableTextExtensionSet()) {
+                        ContextSheetAction("Open in Text Editor", Icons.Outlined.EditNote) {
+                            contextItem = null
+                            onOpenTextEditor(item.path)
+                        }
+                    }
+                    if (item.extension.lowercase() in com.example.ui.components.UniversalSelectionValidator.imageMetadataExtensionSet()) {
+                        ContextSheetAction("Strip EXIF Metadata", Icons.Outlined.Security) {
+                            contextItem = null
+                            onOpenMetadataStrip(listOf(item.path))
+                        }
+                    }
+                    ContextSheetAction("Open in Hex Viewer", Icons.Outlined.Hexagon) {
+                        contextItem = null
+                        onOpenHexViewer(item.path)
+                    }
                 }
                 ContextSheetAction(if (item.isHidden) "Unhide" else "Hide", Icons.Outlined.VisibilityOff) {
                     contextItem = null
@@ -887,8 +1148,10 @@ fun FilesScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .pressScale(pressedScale = 0.985f)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
+                                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showLocationsSheet = false
                                 viewModel.navigateToPath(vol.path)
                             }
@@ -1088,6 +1351,12 @@ fun FileListRow(
     onMoreClick: () -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val rowBg by animateColorAsState(
+        targetValue = if (isSelected) palette.cardBg else palette.primaryBg,
+        animationSpec = if (motion.effectivelyReduced) snap() else motion.fastTween(150),
+        label = "fileRowBg",
+    )
     val verticalPadding = when (density) {
         ListDensity.COMPACT -> 8.dp
         ListDensity.STANDARD -> 13.dp
@@ -1096,27 +1365,41 @@ fun FileListRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (isSelected) palette.cardBg else palette.primaryBg)
+            .pressScale(pressedScale = 0.985f)
+            .background(rowBg)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 20.dp, vertical = verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (showThumbnails && !item.isDirectory && item.category == FileCategory.IMAGES) {
-            AsyncImage(
-                model = File(item.path),
-                contentDescription = item.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(8.dp)),
-            )
-        } else {
-            Icon(
-                imageVector = iconForFile(item.isDirectory, item.category, item.extension),
-                contentDescription = item.name,
-                tint = if (isSelected) palette.accent else palette.primaryText,
-                modifier = Modifier.size(24.dp),
-            )
+        Crossfade(
+            targetState = isSelected,
+            animationSpec = if (motion.effectivelyReduced) snap() else motion.fastTween(140),
+            label = "rowSelectionIcon",
+        ) { selected ->
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Outlined.CheckCircle,
+                    contentDescription = "Selected",
+                    tint = palette.accent,
+                    modifier = Modifier.size(24.dp),
+                )
+            } else if (showThumbnails && !item.isDirectory && item.category == FileCategory.IMAGES) {
+                AsyncImage(
+                    model = File(item.path),
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                )
+            } else {
+                Icon(
+                    imageVector = iconForFile(item.isDirectory, item.category, item.extension),
+                    contentDescription = item.name,
+                    tint = palette.primaryText,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
         }
         Spacer(modifier = Modifier.width(16.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -1154,12 +1437,18 @@ fun FileListRow(
 @Composable
 private fun SelectionActionChip(label: String, icon: ImageVector, onClick: () -> Unit) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     Surface(
         color = palette.onDarkSurface.copy(alpha = 0.12f),
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
+            .pressScale()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
+            .clickable {
+                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1180,10 +1469,16 @@ private fun ContextSheetAction(
     onClick: () -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .pressScale(pressedScale = 0.985f)
+            .clickable {
+                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

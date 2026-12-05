@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.size
@@ -19,6 +21,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
 import kotlin.math.hypot
 
 @Composable
@@ -28,16 +31,26 @@ fun PatternLockView(
     onPatternComplete: (String) -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
     val haptic = LocalHapticFeedback.current
 
     var selectedNodes by remember { mutableStateOf<List<Int>>(emptyList()) }
     var activeFinger by remember { mutableStateOf<Offset?>(null) }
 
+    val nodeActivation = List(9) { idx ->
+        val anim by animateFloatAsState(
+            targetValue = if (idx in selectedNodes) 1f else 0f,
+            animationSpec = if (motion.effectivelyReduced) snap() else motion.precisionSpring(lowBounce = true),
+            label = "patternNode_$idx",
+        )
+        anim
+    }
+
     Canvas(
         modifier = modifier
             .size(size)
             .semantics { contentDescription = "3 by 3 pattern unlock grid" }
-            .pointerInput(Unit) {
+            .pointerInput(motion.hapticsEnabled) {
                 fun nodeCenter(index: Int): Offset {
                     val col = index % 3
                     val row = index / 3
@@ -60,7 +73,7 @@ fun PatternLockView(
                         val hit = hitTest(start)
                         selectedNodes = if (hit != null) listOf(hit) else emptyList()
                         activeFinger = start
-                        if (hit != null) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (hit != null && motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     },
                     onDrag = { change, _ ->
                         change.consume()
@@ -69,7 +82,7 @@ fun PatternLockView(
                         val hit = hitTest(pos)
                         if (hit != null && hit !in selectedNodes) {
                             selectedNodes = selectedNodes + hit
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                     },
                     onDragEnd = {
@@ -117,14 +130,15 @@ fun PatternLockView(
         // 3x3 Dot-Matrix Nodes
         centers.forEachIndexed { idx, center ->
             val isSelected = idx in selectedNodes
+            val t = nodeActivation[idx]
             drawCircle(
-                color = if (isSelected) palette.accent.copy(alpha = 0.22f) else palette.cardBg,
-                radius = if (isSelected) 34f else 22f,
+                color = if (t > 0.05f) palette.accent.copy(alpha = 0.22f * t) else palette.cardBg,
+                radius = 22f + 12f * t,
                 center = center,
             )
             drawCircle(
                 color = if (isSelected) palette.accent else palette.secondaryText,
-                radius = if (isSelected) 12f else 9f,
+                radius = 9f + 3f * t,
                 center = center,
             )
         }

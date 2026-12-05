@@ -246,6 +246,9 @@ class StorageAndFileEngine(private val context: Context) {
                 ?: throw SecurityException("Unable to read contents of $path.")
 
             val mapped = rawFiles.mapNotNull { file ->
+                if (file.name == ".filenode_vault" || file.name == "vault_preview") {
+                    return@mapNotNull null
+                }
                 val hidden = file.isHidden || file.name.startsWith(".")
                 if (!showHidden && categoryFilter != FileCategory.HIDDEN && hidden) {
                     return@mapNotNull null
@@ -416,6 +419,7 @@ class StorageAndFileEngine(private val context: Context) {
             }
             for (child in children) {
                 if (results.size >= 400) break
+                if (child.name == ".filenode_vault" || child.name == "vault_preview") continue
                 val hidden = child.isHidden || child.name.startsWith(".")
                 if (!includeHidden && hidden) continue
 

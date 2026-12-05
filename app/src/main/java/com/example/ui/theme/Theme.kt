@@ -1,6 +1,11 @@
 package com.example.ui.theme
 
 import android.app.Activity
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -11,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -138,6 +144,68 @@ private fun buildAmoledPalette(accent: Color) = FileNodePalette(
     chartChartFaintDot = Color(0xFF242424),
 )
 
+@Composable
+private fun rememberAnimatedPalette(
+    target: FileNodePalette,
+    durationMs: Int,
+): FileNodePalette {
+    val spec: FiniteAnimationSpec<Color> = if (durationMs <= 0) {
+        snap()
+    } else {
+        tween(durationMillis = durationMs, easing = FastOutSlowInEasing)
+    }
+
+    val primaryBg by animateColorAsState(target.primaryBg, spec, label = "p_primaryBg")
+    val secondaryBg by animateColorAsState(target.secondaryBg, spec, label = "p_secondaryBg")
+    val cardBg by animateColorAsState(target.cardBg, spec, label = "p_cardBg")
+    val elevatedCardBg by animateColorAsState(target.elevatedCardBg, spec, label = "p_elevatedCardBg")
+    val darkSurface by animateColorAsState(target.darkSurface, spec, label = "p_darkSurface")
+    val onDarkSurface by animateColorAsState(target.onDarkSurface, spec, label = "p_onDarkSurface")
+    val onDarkSurfaceSecondary by animateColorAsState(target.onDarkSurfaceSecondary, spec, label = "p_onDarkSurfaceSec")
+    val primaryText by animateColorAsState(target.primaryText, spec, label = "p_primaryText")
+    val secondaryText by animateColorAsState(target.secondaryText, spec, label = "p_secondaryText")
+    val divider by animateColorAsState(target.divider, spec, label = "p_divider")
+    val accent by animateColorAsState(target.accent, spec, label = "p_accent")
+    val activeChipBg by animateColorAsState(target.activeChipBg, spec, label = "p_activeChipBg")
+    val activeChipText by animateColorAsState(target.activeChipText, spec, label = "p_activeChipText")
+    val inactiveDot by animateColorAsState(target.inactiveDot, spec, label = "p_inactiveDot")
+    val navContainerBg by animateColorAsState(target.navContainerBg, spec, label = "p_navContainerBg")
+    val navSelectedPillBg by animateColorAsState(target.navSelectedPillBg, spec, label = "p_navSelectedPillBg")
+    val navSelectedContent by animateColorAsState(target.navSelectedContent, spec, label = "p_navSelectedContent")
+    val navUnselectedContent by animateColorAsState(target.navUnselectedContent, spec, label = "p_navUnselectedContent")
+    val chartChartDarkDot by animateColorAsState(target.chartChartDarkDot, spec, label = "p_chartDark")
+    val chartChartMidDot by animateColorAsState(target.chartChartMidDot, spec, label = "p_chartMid")
+    val chartChartLightDot by animateColorAsState(target.chartChartLightDot, spec, label = "p_chartLight")
+    val chartChartFaintDot by animateColorAsState(target.chartChartFaintDot, spec, label = "p_chartFaint")
+
+    return FileNodePalette(
+        isDark = target.isDark,
+        isAmoled = target.isAmoled,
+        primaryBg = primaryBg,
+        secondaryBg = secondaryBg,
+        cardBg = cardBg,
+        elevatedCardBg = elevatedCardBg,
+        darkSurface = darkSurface,
+        onDarkSurface = onDarkSurface,
+        onDarkSurfaceSecondary = onDarkSurfaceSecondary,
+        primaryText = primaryText,
+        secondaryText = secondaryText,
+        divider = divider,
+        accent = accent,
+        activeChipBg = activeChipBg,
+        activeChipText = activeChipText,
+        inactiveDot = inactiveDot,
+        navContainerBg = navContainerBg,
+        navSelectedPillBg = navSelectedPillBg,
+        navSelectedContent = navSelectedContent,
+        navUnselectedContent = navUnselectedContent,
+        chartChartDarkDot = chartChartDarkDot,
+        chartChartMidDot = chartChartMidDot,
+        chartChartLightDot = chartChartLightDot,
+        chartChartFaintDot = chartChartFaintDot,
+    )
+}
+
 val FileNodeShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(14.dp),
@@ -150,6 +218,7 @@ val FileNodeShapes = Shapes(
 fun FileNodeTheme(
     themeMode: AppThemeMode = AppThemeMode.LIGHT,
     accentColor: Color = FileNodeRed,
+    motionConfig: MotionConfig = MotionConfig(),
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -158,12 +227,15 @@ fun FileNodeTheme(
         else -> themeMode
     }
 
-    val palette = when (resolvedMode) {
+    val targetPalette = when (resolvedMode) {
         AppThemeMode.LIGHT -> buildLightPalette(accentColor)
         AppThemeMode.DARK -> buildDarkPalette(accentColor)
         AppThemeMode.AMOLED -> buildAmoledPalette(accentColor)
         AppThemeMode.SYSTEM -> buildLightPalette(accentColor)
     }
+
+    val themeAnimMs = if (motionConfig.effectivelyReduced) 0 else motionConfig.duration(300)
+    val palette = rememberAnimatedPalette(targetPalette, themeAnimMs)
 
     val colorScheme = if (palette.isDark) {
         darkColorScheme(
@@ -207,13 +279,16 @@ fun FileNodeTheme(
                 window.statusBarColor = Color.Transparent.toArgb()
                 window.navigationBarColor = Color.Transparent.toArgb()
                 val controller = WindowCompat.getInsetsController(window, view)
-                controller.isAppearanceLightStatusBars = !palette.isDark
-                controller.isAppearanceLightNavigationBars = !palette.isDark
+                controller.isAppearanceLightStatusBars = !targetPalette.isDark
+                controller.isAppearanceLightNavigationBars = !targetPalette.isDark
             }
         }
     }
 
-    CompositionLocalProvider(LocalFileNodePalette provides palette) {
+    CompositionLocalProvider(
+        LocalFileNodePalette provides palette,
+        LocalMotionConfig provides motionConfig,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = FileNodeTypography,

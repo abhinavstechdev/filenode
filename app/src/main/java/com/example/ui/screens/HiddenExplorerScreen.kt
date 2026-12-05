@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +37,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -46,6 +51,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,8 +61,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.FileNodeItem
 import com.example.data.model.HiddenCategory
 import com.example.ui.FileNodeViewModel
+import com.example.ui.components.FileNodeAnimatedChip
+import com.example.ui.components.FileNodeEmptyState
+import com.example.ui.components.NineDotLoadingIndicator
 import com.example.ui.components.iconForFile
+import com.example.ui.components.pressScale
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
+import com.example.ui.theme.fileNodeSharedBounds
+import com.example.ui.theme.fileNodeSharedElement
 import com.example.util.FormatUtils
 
 @Composable
@@ -67,6 +81,8 @@ fun HiddenExplorerScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     val items by viewModel.hiddenItems.collectAsStateWithLifecycle()
     val category by viewModel.hiddenCategory.collectAsStateWithLifecycle()
     val isLoading by viewModel.hiddenLoading.collectAsStateWithLifecycle()
@@ -88,6 +104,7 @@ fun HiddenExplorerScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .fileNodeSharedBounds("bento_container_hidden", cornerRadius = 0.dp)
             .background(palette.primaryBg)
     ) {
         // Header
@@ -97,20 +114,38 @@ fun HiddenExplorerScreen(
                 .padding(horizontal = 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.testTag("hidden_back_button")) {
+            IconButton(onClick = onBack, modifier = Modifier.pressScale().testTag("hidden_back_button")) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = palette.primaryText)
             }
-            Icon(Icons.Outlined.VisibilityOff, null, tint = palette.primaryText, modifier = Modifier.size(22.dp))
+            Crossfade(
+                targetState = prefs.showHiddenFiles,
+                animationSpec = if (motion.effectivelyReduced) snap() else motion.fastTween(180),
+                label = "hiddenIconCrossfade",
+            ) { showHidden ->
+                Icon(
+                    imageVector = if (showHidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                    contentDescription = null,
+                    tint = palette.primaryText,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .fileNodeSharedElement("bento_icon_hidden"),
+                )
+            }
             Spacer(modifier = Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text("Hidden Explorer", style = MaterialTheme.typography.headlineMedium, color = palette.primaryText)
+                Text(
+                    "Hidden Explorer",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = palette.primaryText,
+                    modifier = Modifier.fileNodeSharedElement("bento_title_hidden"),
+                )
                 Text(
                     text = "${filtered.size} items · ${FormatUtils.formatBytes(totalHiddenSize)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryText,
                 )
             }
-            IconButton(onClick = { viewModel.loadHiddenFiles() }) {
+            IconButton(onClick = { viewModel.loadHiddenFiles() }, modifier = Modifier.pressScale()) {
                 Icon(Icons.Outlined.Refresh, "Rescan hidden files", tint = palette.primaryText)
             }
         }
@@ -152,114 +187,111 @@ fun HiddenExplorerScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(HiddenCategory.entries) { cat ->
-                val selected = cat == category
-                Surface(
-                    color = if (selected) palette.activeChipBg else palette.cardBg,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable { viewModel.setHiddenCategory(cat) },
-                ) {
-                    Text(
-                        text = cat.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (selected) palette.activeChipText else palette.primaryText,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                    )
-                }
+                FileNodeAnimatedChip(
+                    label = cat.label,
+                    selected = cat == category,
+                    onClick = { viewModel.setHiddenCategory(cat) },
+                )
             }
         }
 
         if (isLoading) {
-            LinearProgressIndicator(
-                color = palette.accent,
-                trackColor = palette.divider,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            NineDotLoadingIndicator(
+                size = 24.dp,
+                label = "Scanning hidden files...",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
             )
         }
 
-        if (!isLoading && filtered.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(Icons.Outlined.VisibilityOff, null, tint = palette.secondaryText, modifier = Modifier.size(36.dp))
-                Spacer(modifier = Modifier.height(8.dp))
-                Text("No hidden files found", style = MaterialTheme.typography.titleMedium, color = palette.primaryText)
-                Text(
-                    "No accessible dotfiles, .nomedia, or .thumbnails matched this filter.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.secondaryText,
+        AnimatedContent(
+            targetState = !isLoading && filtered.isEmpty(),
+            transitionSpec = {
+                if (motion.effectivelyReduced) {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                } else {
+                    fadeIn(motion.fastTween(160)) togetherWith fadeOut(motion.fastTween(110))
+                }
+            },
+            label = "hiddenContentTransition",
+            modifier = Modifier.weight(1f),
+        ) { isEmpty ->
+            if (isEmpty) {
+                FileNodeEmptyState(
+                    icon = Icons.Outlined.VisibilityOff,
+                    title = "No hidden files found",
+                    subtitle = "No accessible dotfiles, .nomedia, or .thumbnails matched this filter.",
                 )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 24.dp),
-            ) {
-                items(filtered, key = { it.path }) { item ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (!item.isDirectory) onOpenFileViewer(item.path)
-                                else inspectedItem = item
-                            }
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (item.isDirectory) Icons.Outlined.Folder else iconForFile(false, item.category, item.extension),
-                                contentDescription = item.name,
-                                tint = palette.primaryText,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = palette.primaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                ) {
+                    items(filtered, key = { it.path }) { item ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem()
+                                .pressScale(pressedScale = 0.985f)
+                                .clickable {
+                                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (!item.isDirectory) onOpenFileViewer(item.path)
+                                    else inspectedItem = item
+                                }
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = if (item.isDirectory) Icons.Outlined.Folder else iconForFile(false, item.category, item.extension),
+                                    contentDescription = item.name,
+                                    tint = palette.primaryText,
+                                    modifier = Modifier.size(22.dp),
                                 )
-                                Text(
-                                    text = "${if (item.isDirectory) "${item.childCount} items" else FormatUtils.formatBytes(item.sizeBytes)} · ${item.parentPath}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.secondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = palette.primaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${if (item.isDirectory) "${item.childCount} items" else FormatUtils.formatBytes(item.sizeBytes)} · ${item.parentPath}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.secondaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(onClick = { inspectedItem = item }, modifier = Modifier.pressScale()) {
+                                    Icon(Icons.Outlined.Info, "Explanation", tint = palette.secondaryText, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { viewModel.toggleHideItem(item.path) }, modifier = Modifier.pressScale()) {
+                                    Icon(Icons.Outlined.Visibility, "Unhide", tint = palette.primaryText, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { deleteWarningItem = item }, modifier = Modifier.pressScale()) {
+                                    Icon(Icons.Outlined.DeleteOutline, "Delete", tint = palette.accent, modifier = Modifier.size(18.dp))
+                                }
                             }
-                            IconButton(onClick = { inspectedItem = item }) {
-                                Icon(Icons.Outlined.Info, "Explanation", tint = palette.secondaryText, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { viewModel.toggleHideItem(item.path) }) {
-                                Icon(Icons.Outlined.Visibility, "Unhide", tint = palette.primaryText, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { deleteWarningItem = item }) {
-                                Icon(Icons.Outlined.DeleteOutline, "Delete", tint = palette.accent, modifier = Modifier.size(18.dp))
+                            item.hiddenExplanation?.let { exp ->
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Surface(
+                                    color = palette.secondaryBg,
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text(
+                                        text = exp,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.secondaryText,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
                             }
                         }
-                        item.hiddenExplanation?.let { exp ->
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Surface(
-                                color = palette.secondaryBg,
-                                shape = RoundedCornerShape(10.dp),
-                            ) {
-                                Text(
-                                    text = exp,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.secondaryText,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
+                        HorizontalDivider(color = palette.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 20.dp))
                     }
-                    HorizontalDivider(color = palette.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 20.dp))
                 }
             }
         }

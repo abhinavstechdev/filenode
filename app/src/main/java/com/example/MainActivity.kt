@@ -14,6 +14,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,9 +42,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +67,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.ui.components.FileNodeBrandSymbol
 import com.example.ui.components.FileNodeBottomNavigationBar
+import com.example.ui.components.FileNodeLaunchOverlay
 import com.example.ui.components.MainNavTab
 import com.example.ui.screens.AccentChoices
 import com.example.ui.screens.AppManagerScreen
@@ -81,12 +94,21 @@ import com.example.ui.screens.VaultScreen
 import com.example.ui.screens.ViewerMode
 import com.example.ui.screens.WorkspacesScreen
 import com.example.ui.theme.FileNodeTheme
+import com.example.ui.theme.LocalAnimatedVisibilityScope
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
+import com.example.ui.theme.LocalSharedTransitionScope
+import com.example.ui.theme.rememberMotionConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+
+import com.example.ui.components.ToolPickerConfig
+import com.example.ui.components.ToolPickerPresets
+import com.example.ui.components.UniversalFilePickerSheet
+import com.example.ui.screens.ChecksumToolScreen
 
 object Routes {
     const val HOME = "home"
@@ -111,6 +133,7 @@ object Routes {
     const val RECYCLE_BIN = "recycle_bin"
     const val WORKSPACES = "workspaces"
     const val TERMINAL = "terminal"
+    const val CHECKSUM = "checksum"
 }
 
 class MainActivity : FragmentActivity() {
@@ -123,10 +146,37 @@ class MainActivity : FragmentActivity() {
         setContent {
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
             val accentColor = AccentChoices.getOrNull(prefs.accentIndex)?.second ?: AccentChoices[0].second
+            val lifecycleOwner = LocalLifecycleOwner.current
+            var systemAnimatorScale by remember {
+                mutableFloatStateOf(readSystemAnimatorScale(this@MainActivity))
+            }
+            DisposableEffect(lifecycleOwner) {
+                val obs = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        systemAnimatorScale = readSystemAnimatorScale(this@MainActivity)
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+            }
+
+            val motionConfig = rememberMotionConfig(
+                preset = prefs.motionPreset,
+                reducedMotionPref = prefs.reducedMotion,
+                hapticFeedback = prefs.hapticFeedback,
+                animatedClock = prefs.animatedClock,
+                decorativeDots = prefs.decorativeDotInteractions,
+                animatedCharts = prefs.animatedStorageCharts,
+                sharedElements = prefs.sharedElementTransitions,
+                speedScale = prefs.animationSpeedScale,
+                followSystemMotion = prefs.followSystemMotion,
+                systemAnimatorScale = systemAnimatorScale,
+            )
 
             FileNodeTheme(
                 themeMode = prefs.themeMode,
                 accentColor = accentColor,
+                motionConfig = motionConfig,
             ) {
                 FileNodeAppShell(
                     viewModel = viewModel,
@@ -141,6 +191,12 @@ class MainActivity : FragmentActivity() {
                 )
             }
         }
+    }
+
+    private fun readSystemAnimatorScale(context: android.content.Context): Float {
+        return runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }.getOrDefault(1f)
     }
 
     private fun openAllFilesAccessSettings() {
@@ -158,6 +214,7 @@ class MainActivity : FragmentActivity() {
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun FileNodeAppShell(
     viewModel: FileNodeViewModel,
@@ -169,6 +226,8 @@ private fun FileNodeAppShell(
     val currentRoute = backStackEntry?.destination?.route ?: Routes.HOME
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val statusMsg by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val launchDone by viewModel.launchAnimationCompleted.collectAsStateWithLifecycle()
+    val motion = LocalMotionConfig.current
     val snackbarHostState = remember { SnackbarHostState() }
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -177,6 +236,11 @@ private fun FileNodeAppShell(
     // Pending cross-screen arguments held safely in state
     var pendingArchivePaths by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingRenamePaths by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingComparePaths by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingSplitMergePaths by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingChecksumPaths by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingMetadataPaths by remember { mutableStateOf<List<String>>(emptyList()) }
+    var toolsPickerRequest by remember { mutableStateOf<Pair<ToolPickerConfig, ViewerMode>?>(null) }
     var pendingDecoyFolder by remember { mutableStateOf("Root") }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCreateFileDialog by remember { mutableStateOf(false) }
@@ -361,294 +425,478 @@ private fun FileNodeAppShell(
         navController.navigate("${Routes.ANALYZER}?focus=${focus ?: ""}")
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useNavRail = maxWidth >= 700.dp && showMainNav
-        val palette = LocalFileNodePalette.current
+    SharedTransitionLayout {
+        CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val useNavRail = maxWidth >= 700.dp && showMainNav
+                    val palette = LocalFileNodePalette.current
 
-        Scaffold(
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            containerColor = palette.primaryBg,
-            contentWindowInsets = WindowInsets.safeDrawing,
-            bottomBar = {
-                if (showMainNav && !useNavRail) {
-                    FileNodeBottomNavigationBar(
-                        selectedTab = selectedTab,
-                        onSelectTab = ::navigateTopTab,
-                        hapticEnabled = prefs.hapticFeedback,
-                        reducedMotion = prefs.reducedMotion,
-                    )
-                }
-            },
-        ) { innerPadding ->
-            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                if (useNavRail) {
-                    NavigationRail(containerColor = palette.navContainerBg) {
-                        Spacer(modifier = Modifier.padding(top = 12.dp))
-                        FileNodeBrandSymbol(size = 24.dp, dotColor = palette.primaryText)
-                        Spacer(modifier = Modifier.padding(top = 18.dp))
-                        MainNavTab.entries.forEach { tab ->
-                            NavigationRailItem(
-                                selected = tab == selectedTab,
-                                onClick = { navigateTopTab(tab) },
-                                icon = { Icon(tab.icon, tab.label) },
-                                label = { Text(tab.label) },
-                            )
+                    Scaffold(
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        containerColor = palette.primaryBg,
+                        contentWindowInsets = WindowInsets.safeDrawing,
+                        bottomBar = {
+                            if (showMainNav && !useNavRail) {
+                                FileNodeBottomNavigationBar(
+                                    selectedTab = selectedTab,
+                                    onSelectTab = ::navigateTopTab,
+                                    hapticEnabled = prefs.hapticFeedback && motion.hapticsEnabled,
+                                    reducedMotion = motion.effectivelyReduced,
+                                )
+                            }
+                        },
+                    ) { innerPadding ->
+                        Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                            if (useNavRail) {
+                                NavigationRail(containerColor = palette.navContainerBg) {
+                                    Spacer(modifier = Modifier.padding(top = 12.dp))
+                                    FileNodeBrandSymbol(size = 24.dp, dotColor = palette.primaryText)
+                                    Spacer(modifier = Modifier.padding(top = 18.dp))
+                                    MainNavTab.entries.forEach { tab ->
+                                        NavigationRailItem(
+                                            selected = tab == selectedTab,
+                                            onClick = { navigateTopTab(tab) },
+                                            icon = { Icon(tab.icon, tab.label) },
+                                            label = { Text(tab.label) },
+                                        )
+                                    }
+                                }
+                            }
+
+                            val navDuration = motion.duration(240)
+                            NavHost(
+                                navController = navController,
+                                startDestination = Routes.HOME,
+                                modifier = Modifier.weight(1f),
+                                enterTransition = {
+                                    if (motion.effectivelyReduced) EnterTransition.None
+                                    else {
+                                        val isTopTab = targetState.destination.route in topLevelRoutes &&
+                                            initialState.destination.route in topLevelRoutes
+                                        if (isTopTab) {
+                                            fadeIn(tween(motion.duration(170), easing = FastOutSlowInEasing))
+                                        } else {
+                                            fadeIn(tween(navDuration, easing = FastOutSlowInEasing)) +
+                                                slideIntoContainer(
+                                                    towards = AnimatedContentTransitionScope.SlideDirection.Start,
+                                                    animationSpec = tween(navDuration, easing = FastOutSlowInEasing),
+                                                    initialOffset = { (it * 0.16f).toInt() },
+                                                )
+                                        }
+                                    }
+                                },
+                                exitTransition = {
+                                    if (motion.effectivelyReduced) ExitTransition.None
+                                    else {
+                                        val isTopTab = targetState.destination.route in topLevelRoutes &&
+                                            initialState.destination.route in topLevelRoutes
+                                        if (isTopTab) {
+                                            fadeOut(tween(motion.duration(130), easing = FastOutSlowInEasing))
+                                        } else {
+                                            fadeOut(tween(navDuration, easing = FastOutSlowInEasing)) +
+                                                slideOutOfContainer(
+                                                    towards = AnimatedContentTransitionScope.SlideDirection.Start,
+                                                    animationSpec = tween(navDuration, easing = FastOutSlowInEasing),
+                                                    targetOffset = { (it * 0.10f).toInt() },
+                                                )
+                                        }
+                                    }
+                                },
+                                popEnterTransition = {
+                                    if (motion.effectivelyReduced) EnterTransition.None
+                                    else {
+                                        fadeIn(tween(navDuration, easing = FastOutSlowInEasing)) +
+                                            slideIntoContainer(
+                                                towards = AnimatedContentTransitionScope.SlideDirection.End,
+                                                animationSpec = tween(navDuration, easing = FastOutSlowInEasing),
+                                                initialOffset = { (it * 0.10f).toInt() },
+                                            )
+                                    }
+                                },
+                                popExitTransition = {
+                                    if (motion.effectivelyReduced) ExitTransition.None
+                                    else {
+                                        fadeOut(tween(navDuration, easing = FastOutSlowInEasing)) +
+                                            slideOutOfContainer(
+                                                towards = AnimatedContentTransitionScope.SlideDirection.End,
+                                                animationSpec = tween(navDuration, easing = FastOutSlowInEasing),
+                                                targetOffset = { (it * 0.16f).toInt() },
+                                            )
+                                    }
+                                },
+                            ) {
+                                composable(Routes.HOME) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        HomeScreen(
+                                            viewModel = viewModel,
+                                            onOpenFiles = { navigateTopTab(MainNavTab.FILES) },
+                                            onOpenArchive = { openArchiveScreen() },
+                                            onOpenHidden = { navController.navigate(Routes.HIDDEN) },
+                                            onOpenVault = { navigateTopTab(MainNavTab.VAULT) },
+                                            onOpenAnalyzer = { openAnalyzer() },
+                                            onOpenTools = { navigateTopTab(MainNavTab.TOOLS) },
+                                            onOpenSearch = { navController.navigate(Routes.SEARCH) },
+                                            onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                                            onOpenOperations = { navController.navigate(Routes.OPERATIONS) },
+                                            onOpenRecycleBin = { navController.navigate(Routes.RECYCLE_BIN) },
+                                            onOpenNetworkShare = { navController.navigate(Routes.NETWORK) },
+                                            onOpenFileViewer = { openViewer(it) },
+                                            onNavigateToFolder = { path ->
+                                                viewModel.navigateToPath(path)
+                                                navigateTopTab(MainNavTab.FILES)
+                                            },
+                                            onRequestCreateFolder = { dialogNameInput = ""; showCreateFolderDialog = true },
+                                            onRequestCreateFile = { dialogNameInput = ""; showCreateFileDialog = true },
+                                            onRequestImportFile = { importFileLauncher.launch(arrayOf("*/*")) },
+                                            onRequestAllFilesPermission = { requestStorageAccess() },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.FILES) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        FilesScreen(
+                                            viewModel = viewModel,
+                                            onOpenSearch = { navController.navigate(Routes.SEARCH) },
+                                            onOpenFileViewer = { openViewer(it) },
+                                            onOpenFileInspector = { openViewer(it, ViewerMode.INSPECTOR) },
+                                            onOpenArchiveBrowser = { openArchiveScreen(browsePath = it) },
+                                            onOpenCreateArchive = { openArchiveScreen(compressPaths = it) },
+                                            onOpenBatchRename = {
+                                                pendingRenamePaths = it
+                                                navController.navigate(Routes.BATCH_RENAME)
+                                            },
+                                            onOpenCompare = {
+                                                pendingComparePaths = it
+                                                navController.navigate(Routes.COMPARE)
+                                            },
+                                            onOpenSplitMerge = {
+                                                pendingSplitMergePaths = it
+                                                navController.navigate(Routes.SPLIT_MERGE)
+                                            },
+                                            onOpenChecksum = {
+                                                pendingChecksumPaths = it
+                                                navController.navigate(Routes.CHECKSUM)
+                                            },
+                                            onOpenMetadataStrip = {
+                                                pendingMetadataPaths = it
+                                                navController.navigate(Routes.METADATA_STRIP)
+                                            },
+                                            onOpenHexViewer = { openViewer(it, ViewerMode.HEX) },
+                                            onOpenTextEditor = { openViewer(it, ViewerMode.TEXT_EDIT) },
+                                            onOpenRecycleBin = { navController.navigate(Routes.RECYCLE_BIN) },
+                                            onOpenWorkspaceManager = { navController.navigate(Routes.WORKSPACES) },
+                                            onRequestAllFilesPermission = { requestStorageAccess() },
+                                            onRequestSafTreePicker = { safTreeLauncher.launch(null) },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.TOOLS) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        ToolsScreen(
+                                            viewModel = viewModel,
+                                            onToolSelected = { id ->
+                                                when (id) {
+                                                    "compress" -> openArchiveScreen(compressPaths = emptyList())
+                                                    "extract" -> openArchiveScreen()
+                                                    "batch_rename" -> {
+                                                        pendingRenamePaths = viewModel.selectedPaths.value.toList()
+                                                        navController.navigate(Routes.BATCH_RENAME)
+                                                    }
+                                                    "file_compare" -> {
+                                                        pendingComparePaths = emptyList()
+                                                        navController.navigate(Routes.COMPARE)
+                                                    }
+                                                    "split_merge" -> {
+                                                        pendingSplitMergePaths = emptyList()
+                                                        navController.navigate(Routes.SPLIT_MERGE)
+                                                    }
+                                                    "smart_rules" -> navController.navigate(Routes.SMART_RULES)
+                                                    "analyzer" -> openAnalyzer()
+                                                    "duplicates" -> openAnalyzer("duplicates")
+                                                    "large_files" -> openAnalyzer("large_files")
+                                                    "cleanup" -> openAnalyzer("cleanup")
+                                                    "empty_folders" -> openAnalyzer("empty_folders")
+                                                    "timeline" -> navController.navigate(Routes.TIMELINE)
+                                                    "xray" -> openAnalyzer("xray")
+                                                    "app_manager" -> navController.navigate(Routes.APPS)
+                                                    "checksum" -> {
+                                                        pendingChecksumPaths = emptyList()
+                                                        navController.navigate(Routes.CHECKSUM)
+                                                    }
+                                                    "inspector" -> {
+                                                        toolsPickerRequest = ToolPickerPresets.inspector() to ViewerMode.INSPECTOR
+                                                    }
+                                                    "hex_viewer" -> {
+                                                        toolsPickerRequest = ToolPickerPresets.hexViewer() to ViewerMode.HEX
+                                                    }
+                                                    "text_editor" -> {
+                                                        toolsPickerRequest = ToolPickerPresets.textEditor() to ViewerMode.TEXT_EDIT
+                                                    }
+                                                    "network_share" -> navController.navigate(Routes.NETWORK)
+                                                    "terminal" -> navController.navigate(Routes.TERMINAL)
+                                                    "hidden_explorer" -> navController.navigate(Routes.HIDDEN)
+                                                    "vault" -> navigateTopTab(MainNavTab.VAULT)
+                                                    "metadata_strip" -> {
+                                                        pendingMetadataPaths = emptyList()
+                                                        navController.navigate(Routes.METADATA_STRIP)
+                                                    }
+                                                    "recycle_bin" -> navController.navigate(Routes.RECYCLE_BIN)
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.VAULT) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        VaultScreen(
+                                            viewModel = viewModel,
+                                            onRequestImportFile = {
+                                                viewModel.setSuppressNextBackgroundLock(true)
+                                                vaultImportLauncher.launch(arrayOf("*/*"))
+                                            },
+                                            onRequestImportToDecoy = { folder ->
+                                                pendingDecoyFolder = folder
+                                                viewModel.setSuppressNextBackgroundLock(true)
+                                                decoyImportLauncher.launch(arrayOf("*/*"))
+                                            },
+                                            onOpenDecryptedPreview = { openViewer(it) },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.HIDDEN) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        HiddenExplorerScreen(
+                                            viewModel = viewModel,
+                                            onBack = { navController.popBackStack() },
+                                            onOpenFileViewer = { openViewer(it) },
+                                            onOpenCreateArchive = { openArchiveScreen(compressPaths = it) },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.SEARCH) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        SearchScreen(
+                                            viewModel = viewModel,
+                                            onBack = { navController.popBackStack() },
+                                            onOpenFileViewer = { openViewer(it) },
+                                            onNavigateToFolder = { path ->
+                                                viewModel.navigateToPath(path)
+                                                navigateTopTab(MainNavTab.FILES)
+                                            },
+                                        )
+                                    }
+                                }
+
+                                composable(
+                                    route = "${Routes.ANALYZER}?focus={focus}",
+                                    arguments = listOf(navArgument("focus") { type = NavType.StringType; defaultValue = "" }),
+                                ) { entry ->
+                                    val focus = entry.arguments?.getString("focus")?.takeIf { it.isNotEmpty() }
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        StorageAnalyzerScreen(
+                                            viewModel = viewModel,
+                                            initialFocusSection = focus,
+                                            onBack = { navController.popBackStack() },
+                                            onOpenFileViewer = { openViewer(it) },
+                                        )
+                                    }
+                                }
+
+                                composable(
+                                    route = "${Routes.ARCHIVE}?browse={browse}",
+                                    arguments = listOf(navArgument("browse") { type = NavType.StringType; defaultValue = "" }),
+                                ) { entry ->
+                                    val browse = entry.arguments?.getString("browse")?.takeIf { it.isNotEmpty() }
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        ArchiveManagerScreen(
+                                            viewModel = viewModel,
+                                            initialArchiveToBrowse = browse,
+                                            initialPathsToCompress = pendingArchivePaths,
+                                            onBack = { navController.popBackStack() },
+                                            onPickFilesForArchive = { navigateTopTab(MainNavTab.FILES) },
+                                            onPickArchiveToExtract = { pickArchiveLauncher.launch(arrayOf("*/*")) },
+                                        )
+                                    }
+                                }
+
+                                composable(
+                                    route = "${Routes.VIEWER}?path={path}&mode={mode}",
+                                    arguments = listOf(
+                                        navArgument("path") { type = NavType.StringType; defaultValue = "" },
+                                        navArgument("mode") { type = NavType.StringType; defaultValue = ViewerMode.AUTO.name },
+                                    ),
+                                ) { entry ->
+                                    val p = Uri.decode(entry.arguments?.getString("path").orEmpty())
+                                    val modeStr = entry.arguments?.getString("mode") ?: ViewerMode.AUTO.name
+                                    val mode = runCatching { ViewerMode.valueOf(modeStr) }.getOrDefault(ViewerMode.AUTO)
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        UniversalViewerScreen(
+                                            filePath = p,
+                                            initialMode = mode,
+                                            viewModel = viewModel,
+                                            onBack = { navController.popBackStack() },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.SETTINGS) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        SettingsScreen(
+                                            viewModel = viewModel,
+                                            onBack = { navController.popBackStack() },
+                                            onRequestAllFilesPermission = { requestStorageAccess() },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.OPERATIONS) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        OperationsQueueScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    }
+                                }
+
+                                composable(Routes.APPS) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        AppManagerScreen(
+                                            viewModel = viewModel,
+                                            onBack = { navController.popBackStack() },
+                                            onOpenApkInspector = { openViewer(it) },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.NETWORK) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        NetworkShareScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    }
+                                }
+
+                                composable(Routes.BATCH_RENAME) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        BatchRenameScreen(
+                                            initialPaths = pendingRenamePaths,
+                                            viewModel = viewModel,
+                                            onBack = { navController.popBackStack() },
+                                            onPickFiles = { navigateTopTab(MainNavTab.FILES) },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.COMPARE) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        FileCompareScreen(
+                                            viewModel = viewModel,
+                                            initialPaths = pendingComparePaths,
+                                            onBack = { navController.popBackStack() },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.SPLIT_MERGE) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        SplitMergeScreen(
+                                            viewModel = viewModel,
+                                            initialPaths = pendingSplitMergePaths,
+                                            onBack = { navController.popBackStack() },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.CHECKSUM) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        ChecksumToolScreen(
+                                            viewModel = viewModel,
+                                            initialPaths = pendingChecksumPaths,
+                                            onBack = { navController.popBackStack() },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.METADATA_STRIP) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        MetadataStripScreen(
+                                            viewModel = viewModel,
+                                            initialPaths = pendingMetadataPaths,
+                                            onBack = { navController.popBackStack() },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.TIMELINE) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        FileTimelineScreen(
+                                            viewModel = viewModel,
+                                            onBack = { navController.popBackStack() },
+                                            onOpenFileViewer = { openViewer(it) },
+                                        )
+                                    }
+                                }
+
+                                composable(Routes.SMART_RULES) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        SmartRulesScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    }
+                                }
+
+                                composable(Routes.RECYCLE_BIN) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        RecycleBinScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    }
+                                }
+
+                                composable(Routes.WORKSPACES) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        WorkspacesScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    }
+                                }
+
+                                composable(Routes.TERMINAL) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        TerminalUtilityScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                NavHost(
-                    navController = navController,
-                    startDestination = Routes.HOME,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    composable(Routes.HOME) {
-                        HomeScreen(
-                            viewModel = viewModel,
-                            onOpenFiles = { navigateTopTab(MainNavTab.FILES) },
-                            onOpenArchive = { openArchiveScreen() },
-                            onOpenHidden = { navController.navigate(Routes.HIDDEN) },
-                            onOpenVault = { navigateTopTab(MainNavTab.VAULT) },
-                            onOpenAnalyzer = { openAnalyzer() },
-                            onOpenTools = { navigateTopTab(MainNavTab.TOOLS) },
-                            onOpenSearch = { navController.navigate(Routes.SEARCH) },
-                            onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                            onOpenOperations = { navController.navigate(Routes.OPERATIONS) },
-                            onOpenRecycleBin = { navController.navigate(Routes.RECYCLE_BIN) },
-                            onOpenNetworkShare = { navController.navigate(Routes.NETWORK) },
-                            onOpenFileViewer = { openViewer(it) },
-                            onNavigateToFolder = { path ->
-                                viewModel.navigateToPath(path)
-                                navigateTopTab(MainNavTab.FILES)
-                            },
-                            onRequestCreateFolder = { dialogNameInput = ""; showCreateFolderDialog = true },
-                            onRequestCreateFile = { dialogNameInput = ""; showCreateFileDialog = true },
-                            onRequestImportFile = { importFileLauncher.launch(arrayOf("*/*")) },
-                            onRequestAllFilesPermission = { requestStorageAccess() },
-                        )
-                    }
-
-                    composable(Routes.FILES) {
-                        FilesScreen(
-                            viewModel = viewModel,
-                            onOpenSearch = { navController.navigate(Routes.SEARCH) },
-                            onOpenFileViewer = { openViewer(it) },
-                            onOpenFileInspector = { openViewer(it, ViewerMode.INSPECTOR) },
-                            onOpenArchiveBrowser = { openArchiveScreen(browsePath = it) },
-                            onOpenCreateArchive = { openArchiveScreen(compressPaths = it) },
-                            onOpenBatchRename = {
-                                pendingRenamePaths = it
-                                navController.navigate(Routes.BATCH_RENAME)
-                            },
-                            onOpenRecycleBin = { navController.navigate(Routes.RECYCLE_BIN) },
-                            onOpenWorkspaceManager = { navController.navigate(Routes.WORKSPACES) },
-                            onRequestAllFilesPermission = { requestStorageAccess() },
-                            onRequestSafTreePicker = { safTreeLauncher.launch(null) },
-                        )
-                    }
-
-                    composable(Routes.TOOLS) {
-                        ToolsScreen(
-                            viewModel = viewModel,
-                            onToolSelected = { id ->
-                                when (id) {
-                                    "compress" -> openArchiveScreen(compressPaths = emptyList())
-                                    "extract" -> openArchiveScreen()
-                                    "batch_rename" -> {
-                                        pendingRenamePaths = viewModel.selectedPaths.value.toList()
-                                        navController.navigate(Routes.BATCH_RENAME)
+                toolsPickerRequest?.let { (pickerCfg, targetMode) ->
+                    UniversalFilePickerSheet(
+                        viewModel = viewModel,
+                        config = pickerCfg,
+                        onCreateNewTextFile = if (targetMode == ViewerMode.TEXT_EDIT) {
+                            { parentDir, fileName ->
+                                toolsPickerRequest = null
+                                scope.launch {
+                                    viewModel.fileEngine.createFile(parentDir, fileName, "").onSuccess { created ->
+                                        openViewer(created.path, ViewerMode.TEXT_EDIT)
+                                    }.onFailure {
+                                        viewModel.showMessage(it.message ?: "Unable to create file")
                                     }
-                                    "file_compare" -> navController.navigate(Routes.COMPARE)
-                                    "split_merge" -> navController.navigate(Routes.SPLIT_MERGE)
-                                    "smart_rules" -> navController.navigate(Routes.SMART_RULES)
-                                    "analyzer" -> openAnalyzer()
-                                    "duplicates" -> openAnalyzer("duplicates")
-                                    "large_files" -> openAnalyzer("large_files")
-                                    "cleanup" -> openAnalyzer("cleanup")
-                                    "empty_folders" -> openAnalyzer("empty_folders")
-                                    "timeline" -> navController.navigate(Routes.TIMELINE)
-                                    "xray" -> openAnalyzer("xray")
-                                    "app_manager" -> navController.navigate(Routes.APPS)
-                                    "checksum", "inspector" -> {
-                                        val first = viewModel.tabs.value.getOrNull(viewModel.activeTabIndex.value)?.items?.firstOrNull { !it.isDirectory }
-                                        if (first != null) openViewer(first.path, ViewerMode.INSPECTOR)
-                                        else navigateTopTab(MainNavTab.FILES)
-                                    }
-                                    "hex_viewer" -> {
-                                        val first = viewModel.tabs.value.getOrNull(viewModel.activeTabIndex.value)?.items?.firstOrNull { !it.isDirectory }
-                                        if (first != null) openViewer(first.path, ViewerMode.HEX)
-                                        else navigateTopTab(MainNavTab.FILES)
-                                    }
-                                    "text_editor" -> {
-                                        val firstTxt = viewModel.tabs.value.getOrNull(viewModel.activeTabIndex.value)?.items?.firstOrNull { !it.isDirectory }
-                                        if (firstTxt != null) openViewer(firstTxt.path, ViewerMode.TEXT_EDIT)
-                                        else {
-                                            dialogNameInput = "note.txt"
-                                            showCreateFileDialog = true
-                                        }
-                                    }
-                                    "network_share" -> navController.navigate(Routes.NETWORK)
-                                    "terminal" -> navController.navigate(Routes.TERMINAL)
-                                    "hidden_explorer" -> navController.navigate(Routes.HIDDEN)
-                                    "vault" -> navigateTopTab(MainNavTab.VAULT)
-                                    "metadata_strip" -> navController.navigate(Routes.METADATA_STRIP)
-                                    "recycle_bin" -> navController.navigate(Routes.RECYCLE_BIN)
                                 }
-                            },
-                        )
-                    }
+                            }
+                        } else null,
+                        onDismiss = { toolsPickerRequest = null },
+                        onConfirmSelection = { chosen ->
+                            toolsPickerRequest = null
+                            chosen.firstOrNull()?.let { pickedPath ->
+                                viewModel.recordRecentFile(pickedPath)
+                                openViewer(pickedPath, targetMode)
+                            }
+                        },
+                    )
+                }
 
-                    composable(Routes.VAULT) {
-                        VaultScreen(
-                            viewModel = viewModel,
-                            onRequestImportFile = {
-                                viewModel.setSuppressNextBackgroundLock(true)
-                                vaultImportLauncher.launch(arrayOf("*/*"))
-                            },
-                            onRequestImportToDecoy = { folder ->
-                                pendingDecoyFolder = folder
-                                viewModel.setSuppressNextBackgroundLock(true)
-                                decoyImportLauncher.launch(arrayOf("*/*"))
-                            },
-                            onOpenDecryptedPreview = { openViewer(it) },
-                        )
-                    }
-
-                    composable(Routes.HIDDEN) {
-                        HiddenExplorerScreen(
-                            viewModel = viewModel,
-                            onBack = { navController.popBackStack() },
-                            onOpenFileViewer = { openViewer(it) },
-                            onOpenCreateArchive = { openArchiveScreen(compressPaths = it) },
-                        )
-                    }
-
-                    composable(Routes.SEARCH) {
-                        SearchScreen(
-                            viewModel = viewModel,
-                            onBack = { navController.popBackStack() },
-                            onOpenFileViewer = { openViewer(it) },
-                            onNavigateToFolder = { path ->
-                                viewModel.navigateToPath(path)
-                                navigateTopTab(MainNavTab.FILES)
-                            },
-                        )
-                    }
-
-                    composable(
-                        route = "${Routes.ANALYZER}?focus={focus}",
-                        arguments = listOf(navArgument("focus") { type = NavType.StringType; defaultValue = "" }),
-                    ) { entry ->
-                        val focus = entry.arguments?.getString("focus")?.takeIf { it.isNotEmpty() }
-                        StorageAnalyzerScreen(
-                            viewModel = viewModel,
-                            initialFocusSection = focus,
-                            onBack = { navController.popBackStack() },
-                            onOpenFileViewer = { openViewer(it) },
-                        )
-                    }
-
-                    composable(
-                        route = "${Routes.ARCHIVE}?browse={browse}",
-                        arguments = listOf(navArgument("browse") { type = NavType.StringType; defaultValue = "" }),
-                    ) { entry ->
-                        val browse = entry.arguments?.getString("browse")?.takeIf { it.isNotEmpty() }
-                        ArchiveManagerScreen(
-                            viewModel = viewModel,
-                            initialArchiveToBrowse = browse,
-                            initialPathsToCompress = pendingArchivePaths,
-                            onBack = { navController.popBackStack() },
-                            onPickFilesForArchive = { navigateTopTab(MainNavTab.FILES) },
-                            onPickArchiveToExtract = { pickArchiveLauncher.launch(arrayOf("*/*")) },
-                        )
-                    }
-
-                    composable(
-                        route = "${Routes.VIEWER}?path={path}&mode={mode}",
-                        arguments = listOf(
-                            navArgument("path") { type = NavType.StringType; defaultValue = "" },
-                            navArgument("mode") { type = NavType.StringType; defaultValue = ViewerMode.AUTO.name },
-                        ),
-                    ) { entry ->
-                        val p = Uri.decode(entry.arguments?.getString("path").orEmpty())
-                        val modeStr = entry.arguments?.getString("mode") ?: ViewerMode.AUTO.name
-                        val mode = runCatching { ViewerMode.valueOf(modeStr) }.getOrDefault(ViewerMode.AUTO)
-                        UniversalViewerScreen(
-                            filePath = p,
-                            initialMode = mode,
-                            viewModel = viewModel,
-                            onBack = { navController.popBackStack() },
-                        )
-                    }
-
-                    composable(Routes.SETTINGS) {
-                        SettingsScreen(
-                            viewModel = viewModel,
-                            onBack = { navController.popBackStack() },
-                            onRequestAllFilesPermission = { requestStorageAccess() },
-                        )
-                    }
-
-                    composable(Routes.OPERATIONS) {
-                        OperationsQueueScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
-                    }
-
-                    composable(Routes.APPS) {
-                        AppManagerScreen(
-                            viewModel = viewModel,
-                            onBack = { navController.popBackStack() },
-                            onOpenApkInspector = { openViewer(it) },
-                        )
-                    }
-
-                    composable(Routes.NETWORK) {
-                        NetworkShareScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
-                    }
-
-                    composable(Routes.BATCH_RENAME) {
-                        BatchRenameScreen(
-                            initialPaths = pendingRenamePaths,
-                            viewModel = viewModel,
-                            onBack = { navController.popBackStack() },
-                            onPickFiles = { navigateTopTab(MainNavTab.FILES) },
-                        )
-                    }
-
-                    composable(Routes.COMPARE) {
-                        FileCompareScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
-                    }
-
-                    composable(Routes.SPLIT_MERGE) {
-                        SplitMergeScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
-                    }
-
-                    composable(Routes.METADATA_STRIP) {
-                        MetadataStripScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
-                    }
-
-                    composable(Routes.TIMELINE) {
-                        FileTimelineScreen(
-                            viewModel = viewModel,
-                            onBack = { navController.popBackStack() },
-                            onOpenFileViewer = { openViewer(it) },
-                        )
-                    }
-
-                    composable(Routes.SMART_RULES) {
-                        SmartRulesScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
-                    }
-
-                    composable(Routes.RECYCLE_BIN) {
-                        RecycleBinScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
-                    }
-
-                    composable(Routes.WORKSPACES) {
-                        WorkspacesScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
-                    }
-
-                    composable(Routes.TERMINAL) {
-                        TerminalUtilityScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
-                    }
+                if (!launchDone) {
+                    FileNodeLaunchOverlay(
+                        onFinished = { viewModel.markLaunchAnimationCompleted() },
+                    )
                 }
             }
         }

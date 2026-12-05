@@ -8,9 +8,28 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +44,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -64,9 +85,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,8 +97,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.data.model.FileCategory
 import com.example.ui.FileNodeViewModel
+import com.example.ui.components.FileNodeAnimatedChip
+import com.example.ui.components.NineDotLoadingIndicator
+import com.example.ui.components.pressScale
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
 import com.example.util.FormatUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -100,11 +127,39 @@ fun UniversalViewerScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val file = remember(filePath) { File(filePath) }
     val isVaultPreview = remember(filePath) { filePath.contains("vault_preview") || filePath.contains(".filenode_vault") }
     val ext = remember(filePath) { file.extension.lowercase() }
     val category = remember(filePath) { com.example.data.engine.StorageAndFileEngine.categorizeExtension(ext, file.isDirectory) }
+
+    val siblingImages = remember(filePath, category, isVaultPreview) {
+        if (category == FileCategory.IMAGES && !isVaultPreview) {
+            val siblings = file.parentFile?.listFiles()
+                ?.filter {
+                    it.isFile && !it.isHidden && !it.name.startsWith(".") &&
+                        com.example.data.engine.StorageAndFileEngine.categorizeExtension(it.extension.lowercase(), false) == FileCategory.IMAGES
+                }
+                ?.sortedBy { it.name.lowercase() }
+                .orEmpty()
+            if (siblings.any { it.absolutePath == file.absolutePath }) siblings else listOf(file)
+        } else {
+            listOf(file)
+        }
+    }
+    val initialImagePage = remember(siblingImages, file.absolutePath) {
+        siblingImages.indexOfFirst { it.absolutePath == file.absolutePath }.coerceAtLeast(0)
+    }
+    val imagePagerState = rememberPagerState(initialPage = initialImagePage) { siblingImages.size }
+    val activeFile = remember(siblingImages, imagePagerState.currentPage, file) {
+        if (category == FileCategory.IMAGES && siblingImages.isNotEmpty()) {
+            siblingImages.getOrElse(imagePagerState.currentPage) { file }
+        } else {
+            file
+        }
+    }
 
     DisposableEffect(filePath) {
         onDispose {
@@ -161,44 +216,75 @@ fun UniversalViewerScreen(
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(
+                onClick = {
+                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onBack()
+                },
+                modifier = Modifier.pressScale(),
+            ) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = palette.primaryText)
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = file.name,
+                    text = activeFile.name,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = palette.primaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val countBadge = if (category == FileCategory.IMAGES && siblingImages.size > 1) {
+                    "${imagePagerState.currentPage + 1}/${siblingImages.size} · "
+                } else ""
                 Text(
-                    text = "${FormatUtils.formatBytes(file.length())} · ${FormatUtils.formatFullDateTime(file.lastModified())}",
+                    text = "$countBadge${FormatUtils.formatBytes(activeFile.length())} · ${FormatUtils.formatFullDateTime(activeFile.lastModified())}",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryText,
                 )
             }
-            IconButton(onClick = { mode = if (mode == ViewerMode.HEX) ViewerMode.AUTO else ViewerMode.HEX }) {
+            IconButton(
+                onClick = {
+                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    mode = if (mode == ViewerMode.HEX) ViewerMode.AUTO else ViewerMode.HEX
+                },
+                modifier = Modifier.pressScale(),
+            ) {
                 Icon(Icons.Outlined.Hexagon, "Hex View", tint = if (mode == ViewerMode.HEX) palette.accent else palette.primaryText)
             }
             if (category == FileCategory.DOCUMENTS && ext != "pdf") {
-                IconButton(onClick = {
-                    if (isEditing) {
-                        runCatching { file.writeText(textContent) }
-                            .onSuccess { viewModel.showMessage("Saved ${file.name}") }
-                            .onFailure { viewModel.showMessage("Save failed: ${it.message}") }
-                    }
-                    isEditing = !isEditing
-                    mode = ViewerMode.TEXT_EDIT
-                }) {
+                IconButton(
+                    onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (isEditing) {
+                            runCatching { file.writeText(textContent) }
+                                .onSuccess { viewModel.showMessage("Saved ${file.name}") }
+                                .onFailure { viewModel.showMessage("Save failed: ${it.message}") }
+                        }
+                        isEditing = !isEditing
+                        mode = ViewerMode.TEXT_EDIT
+                    },
+                    modifier = Modifier.pressScale(),
+                ) {
                     Icon(if (isEditing) Icons.Outlined.Save else Icons.Outlined.Edit, "Edit/Save", tint = if (isEditing) palette.accent else palette.primaryText)
                 }
             }
-            IconButton(onClick = { showInfoDialog = true }) {
+            IconButton(
+                onClick = {
+                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    showInfoDialog = true
+                },
+                modifier = Modifier.pressScale(),
+            ) {
                 Icon(Icons.Outlined.Info, "Inspector", tint = palette.primaryText)
             }
             if (!isVaultPreview) {
-                IconButton(onClick = { viewModel.launchIntentSafely(viewModel.fileEngine.buildShareIntent(listOf(filePath))) }) {
+                IconButton(
+                    onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.launchIntentSafely(viewModel.fileEngine.buildShareIntent(listOf(activeFile.absolutePath)))
+                    },
+                    modifier = Modifier.pressScale(),
+                ) {
                     Icon(Icons.Outlined.Share, "Share", tint = palette.primaryText)
                 }
             }
@@ -211,34 +297,51 @@ fun UniversalViewerScreen(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FilterChip(selected = mode == ViewerMode.AUTO, onClick = { mode = ViewerMode.AUTO; isEditing = false }, label = { Text("Preview") })
-            FilterChip(selected = mode == ViewerMode.TEXT_EDIT, onClick = { mode = ViewerMode.TEXT_EDIT }, label = { Text("Text") })
-            FilterChip(selected = mode == ViewerMode.HEX, onClick = { mode = ViewerMode.HEX }, label = { Text("Hex") })
-            FilterChip(selected = mode == ViewerMode.INSPECTOR, onClick = { mode = ViewerMode.INSPECTOR }, label = { Text("Inspector") })
+            FileNodeAnimatedChip(label = "Preview", selected = mode == ViewerMode.AUTO, onClick = { mode = ViewerMode.AUTO; isEditing = false })
+            FileNodeAnimatedChip(label = "Text", selected = mode == ViewerMode.TEXT_EDIT, onClick = { mode = ViewerMode.TEXT_EDIT })
+            FileNodeAnimatedChip(label = "Hex", selected = mode == ViewerMode.HEX, onClick = { mode = ViewerMode.HEX })
+            FileNodeAnimatedChip(label = "Inspector", selected = mode == ViewerMode.INSPECTOR, onClick = { mode = ViewerMode.INSPECTOR })
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                mode == ViewerMode.INSPECTOR -> {
-                    FileInspectorContent(file = file, checksums = checksums)
+        AnimatedContent(
+            targetState = Triple(mode, isEditing, category),
+            transitionSpec = {
+                if (motion.effectivelyReduced) {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                } else {
+                    fadeIn(motion.fastTween(180)) togetherWith fadeOut(motion.fastTween(140))
                 }
-                mode == ViewerMode.HEX -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                        contentPadding = PaddingValues(vertical = 12.dp),
-                    ) {
-                        itemsIndexed(hexLines) { _, line ->
-                            Text(
-                                text = line,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.primaryText,
-                            )
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            label = "viewerContentMode",
+        ) { (activeMode, editingState, activeCategory) ->
+            when {
+                activeMode == ViewerMode.INSPECTOR -> {
+                    FileInspectorContent(file = activeFile, checksums = checksums)
+                }
+                activeMode == ViewerMode.HEX -> {
+                    if (hexLines.isEmpty() && file.exists() && file.length() > 0L) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            NineDotLoadingIndicator(size = 28.dp, label = "Reading hex bytes...")
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                            contentPadding = PaddingValues(vertical = 12.dp),
+                        ) {
+                            itemsIndexed(hexLines) { _, line ->
+                                Text(
+                                    text = line,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.primaryText,
+                                )
+                            }
                         }
                     }
                 }
-                mode == ViewerMode.TEXT_EDIT || (category == FileCategory.DOCUMENTS && ext != "pdf") -> {
-                    if (isEditing) {
+                activeMode == ViewerMode.TEXT_EDIT || (activeCategory == FileCategory.DOCUMENTS && ext != "pdf") -> {
+                    if (editingState) {
                         OutlinedTextField(
                             value = textContent,
                             onValueChange = { textContent = it },
@@ -273,36 +376,77 @@ fun UniversalViewerScreen(
                         }
                     }
                 }
-                category == FileCategory.IMAGES -> {
-                    var scale by remember { mutableFloatStateOf(1f) }
-                    var offset by remember { mutableStateOf(Offset.Zero) }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTransformGestures { _, pan, zoom, _ ->
-                                    scale = (scale * zoom).coerceIn(1f, 5f)
-                                    offset = if (scale > 1f) offset + pan else Offset.Zero
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AsyncImage(
-                            model = file,
-                            contentDescription = file.name,
-                            contentScale = ContentScale.Fit,
+                activeCategory == FileCategory.IMAGES -> {
+                    var currentZoom by remember(imagePagerState.currentPage) { mutableFloatStateOf(1f) }
+                    HorizontalPager(
+                        state = imagePagerState,
+                        userScrollEnabled = currentZoom <= 1.04f,
+                        modifier = Modifier.fillMaxSize(),
+                    ) { page ->
+                        val pageFile = siblingImages[page]
+                        var targetScale by remember(page) { mutableFloatStateOf(1f) }
+                        var offset by remember(page) { mutableStateOf(Offset.Zero) }
+                        val animatedScale by animateFloatAsState(
+                            targetValue = targetScale,
+                            animationSpec = LocalMotionConfig.current.precisionSpring(),
+                            label = "imageZoom",
+                        )
+                        LaunchedEffect(targetScale, imagePagerState.currentPage) {
+                            if (imagePagerState.currentPage == page) {
+                                currentZoom = targetScale
+                            }
+                        }
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer(
-                                    scaleX = scale,
-                                    scaleY = scale,
-                                    translationX = offset.x,
-                                    translationY = offset.y,
-                                ),
-                        )
+                                .pointerInput(page) {
+                                    detectTapGestures(
+                                        onDoubleTap = {
+                                            if (targetScale > 1.05f) {
+                                                targetScale = 1f
+                                                offset = Offset.Zero
+                                            } else {
+                                                targetScale = 2.4f
+                                            }
+                                        }
+                                    )
+                                }
+                                .pointerInput(page) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            val pointerCount = event.changes.count { it.pressed }
+                                            if (pointerCount >= 2 || targetScale > 1.04f) {
+                                                val zoom = event.calculateZoom()
+                                                val pan = event.calculatePan()
+                                                val nextScale = (targetScale * zoom).coerceIn(1f, 5f)
+                                                targetScale = nextScale
+                                                offset = if (nextScale > 1.04f) offset + pan else Offset.Zero
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        } while (event.changes.any { it.pressed })
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AsyncImage(
+                                model = pageFile,
+                                contentDescription = pageFile.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer(
+                                        scaleX = animatedScale,
+                                        scaleY = animatedScale,
+                                        translationX = offset.x,
+                                        translationY = offset.y,
+                                    ),
+                            )
+                        }
                     }
                 }
-                category == FileCategory.VIDEOS -> {
+                activeCategory == FileCategory.VIDEOS -> {
                     AndroidView(
                         factory = { ctx ->
                             VideoView(ctx).apply {
@@ -316,13 +460,13 @@ fun UniversalViewerScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                category == FileCategory.AUDIO -> {
+                activeCategory == FileCategory.AUDIO -> {
                     AudioPlayerPane(file = file)
                 }
                 ext == "pdf" -> {
                     PdfViewerPane(file = file)
                 }
-                category == FileCategory.APK -> {
+                activeCategory == FileCategory.APK -> {
                     ApkInfoPane(file = file)
                 }
                 else -> {
@@ -336,8 +480,12 @@ fun UniversalViewerScreen(
                         Text("Switch to Hex or Inspector above, or open externally.", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
                         Spacer(modifier = Modifier.height(14.dp))
                         Button(
-                            onClick = { viewModel.launchIntentSafely(viewModel.fileEngine.buildOpenWithIntent(filePath)) },
+                            onClick = {
+                                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.launchIntentSafely(viewModel.fileEngine.buildOpenWithIntent(filePath))
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.darkSurface, contentColor = palette.onDarkSurface),
+                            modifier = Modifier.pressScale(),
                         ) {
                             Icon(Icons.Outlined.OpenInNew, null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(8.dp))
@@ -410,6 +558,8 @@ private fun FileInspectorContent(file: File, checksums: Map<String, String>) {
 @Composable
 private fun AudioPlayerPane(file: File) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     var isPlaying by remember { mutableStateOf(false) }
     var progressMs by remember { mutableIntStateOf(0) }
     var durationMs by remember { mutableIntStateOf(1) }
@@ -441,6 +591,22 @@ private fun AudioPlayerPane(file: File) {
         }
     }
 
+    val wavePhase = if (isPlaying && !motion.effectivelyReduced) {
+        val inf = rememberInfiniteTransition(label = "audioWave")
+        val p by inf.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * kotlin.math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = motion.duration(1100).coerceAtLeast(450), easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "audioWavePhase",
+        )
+        p
+    } else {
+        0f
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().padding(28.dp),
         verticalArrangement = Arrangement.Center,
@@ -449,7 +615,30 @@ private fun AudioPlayerPane(file: File) {
         Surface(color = palette.darkSurface, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(file.name, style = MaterialTheme.typography.titleMedium, color = palette.onDarkSurface)
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
+                Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {
+                    val cols = 18
+                    val step = size.width / cols
+                    val midY = size.height / 2f
+                    val maxDots = 3
+                    for (c in 0 until cols) {
+                        val amp = if (isPlaying && !motion.effectivelyReduced) {
+                            (0.35f + 0.65f * kotlin.math.abs(kotlin.math.sin(wavePhase + c * 0.55f)))
+                        } else {
+                            0.25f + (c % 3) * 0.15f
+                        }
+                        val activeDots = (amp * maxDots).toInt().coerceIn(1, maxDots)
+                        for (r in 0 until activeDots) {
+                            val offset = (r - (activeDots - 1) / 2f) * 5.dp.toPx()
+                            drawCircle(
+                                color = if (r == 0) palette.accent else palette.onDarkSurface.copy(alpha = 0.7f),
+                                radius = 1.8.dp.toPx(),
+                                center = Offset(step * (c + 0.5f), midY + offset),
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 Slider(
                     value = progressMs.toFloat() / durationMs.toFloat(),
                     onValueChange = { frac ->
@@ -465,6 +654,7 @@ private fun AudioPlayerPane(file: File) {
                 Spacer(modifier = Modifier.height(12.dp))
                 IconButton(
                     onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (player.isPlaying) {
                             player.pause()
                             isPlaying = false
@@ -473,14 +663,20 @@ private fun AudioPlayerPane(file: File) {
                             isPlaying = true
                         }
                     },
-                    modifier = Modifier.size(56.dp),
+                    modifier = Modifier.size(56.dp).pressScale(pressedScale = 0.92f),
                 ) {
-                    Icon(
-                        if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                        "Play/Pause",
-                        tint = palette.accent,
-                        modifier = Modifier.size(36.dp),
-                    )
+                    Crossfade(
+                        targetState = isPlaying,
+                        animationSpec = if (motion.effectivelyReduced) snap() else motion.fastTween(140),
+                        label = "audioPlayIcon",
+                    ) { playing ->
+                        Icon(
+                            if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                            "Play/Pause",
+                            tint = palette.accent,
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
                 }
             }
         }
@@ -490,8 +686,11 @@ private fun AudioPlayerPane(file: File) {
 @Composable
 private fun PdfViewerPane(file: File) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
     var pages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var isRendering by remember { mutableStateOf(true) }
     LaunchedEffect(file.absolutePath) {
+        isRendering = true
         withContext(Dispatchers.IO) {
             runCatching {
                 val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -510,18 +709,31 @@ private fun PdfViewerPane(file: File) {
                 pages = list
             }
         }
+        isRendering = false
     }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        itemsIndexed(pages) { idx, bmp ->
-            Surface(color = palette.elevatedCardBg, shape = RoundedCornerShape(12.dp)) {
-                Column(modifier = Modifier.padding(8.dp)) {
-                    Text("Page ${idx + 1}", style = MaterialTheme.typography.labelSmall, color = palette.secondaryText)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Image(bitmap = bmp.asImageBitmap(), contentDescription = "PDF Page ${idx + 1}", modifier = Modifier.fillMaxWidth())
+    Crossfade(
+        targetState = isRendering,
+        animationSpec = if (motion.effectivelyReduced) snap() else motion.fastTween(180),
+        label = "pdfRenderCrossfade",
+    ) { rendering ->
+        if (rendering) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                NineDotLoadingIndicator(size = 28.dp, label = "Rendering PDF pages...")
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                itemsIndexed(pages) { idx, bmp ->
+                    Surface(color = palette.elevatedCardBg, shape = RoundedCornerShape(12.dp)) {
+                        Column(modifier = Modifier.padding(8.dp)) {
+                            Text("Page ${idx + 1}", style = MaterialTheme.typography.labelSmall, color = palette.secondaryText)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Image(bitmap = bmp.asImageBitmap(), contentDescription = "PDF Page ${idx + 1}", modifier = Modifier.fillMaxWidth())
+                        }
+                    }
                 }
             }
         }

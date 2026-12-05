@@ -756,10 +756,15 @@ class StorageAnalyzerEngine(
 
     private fun isRestrictedAndroidSubdir(dir: File): Boolean {
         val p = dir.absolutePath
-        return p.endsWith("/Android/data") ||
+        val name = dir.name
+        return name == ".filenode_vault" ||
+            name == "vault_preview" ||
+            p.endsWith("/Android/data") ||
             p.endsWith("/Android/obb") ||
             p.contains("/Android/data/") ||
-            p.contains("/Android/obb/")
+            p.contains("/Android/obb/") ||
+            p.contains("/.filenode_vault") ||
+            p.contains("/vault_preview")
     }
 
     private fun fastFileNodeItem(

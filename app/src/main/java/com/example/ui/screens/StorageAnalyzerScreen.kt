@@ -1,5 +1,15 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -55,9 +65,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,11 +78,17 @@ import com.example.data.model.FileNodeItem
 import com.example.data.model.RiskLevel
 import com.example.ui.FileNodeViewModel
 import com.example.ui.components.DottedCategoryChart
+import com.example.ui.components.NineDotLoadingIndicator
 import com.example.ui.components.RingSegment
 import com.example.ui.components.SectionHeaderLabel
+import com.example.ui.components.pressScale
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.fileNodeSharedBounds
+import com.example.ui.theme.fileNodeSharedElement
 import com.example.util.FormatUtils
+import kotlinx.coroutines.delay
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -84,18 +101,36 @@ fun StorageAnalyzerScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     val breakdown by viewModel.storageBreakdown.collectAsStateWithLifecycle()
     val findings by viewModel.analyzerFindings.collectAsStateWithLifecycle()
     val analysisStatus by viewModel.analysisStatusLabel.collectAsStateWithLifecycle()
     val cleanupCandidates by viewModel.cleanupCandidates.collectAsStateWithLifecycle()
     val xRayPath by viewModel.xRayPath.collectAsStateWithLifecycle()
     val xRayNodes by viewModel.xRayNodes.collectAsStateWithLifecycle()
+    val scopeRoots by viewModel.analyzerScopeRoots.collectAsStateWithLifecycle()
 
     var xRayMode by remember { mutableStateOf(initialFocusSection == "xray") }
+    var highlightedCategory by remember { mutableStateOf<String?>(null) }
     var activeFindingTitle by remember { mutableStateOf<String?>(null) }
     var activeFindingFiles by remember { mutableStateOf<List<FileNodeItem>>(emptyList()) }
     var showCleanupSheet by remember { mutableStateOf(initialFocusSection == "cleanup") }
     var confirmCleanupDialog by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = xRayMode && activeFindingTitle == null && !showCleanupSheet) {
+        xRayMode = false
+    }
+
+    var showScanningDotIndicator by remember { mutableStateOf(false) }
+    LaunchedEffect(findings.isScanning) {
+        if (findings.isScanning) {
+            delay(130L)
+            showScanningDotIndicator = true
+        } else {
+            showScanningDotIndicator = false
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (findings.lastScannedAt == 0L && !findings.isScanning) {
@@ -135,59 +170,120 @@ fun StorageAnalyzerScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .fileNodeSharedBounds("bento_container_analyzer", cornerRadius = 0.dp)
             .background(palette.primaryBg)
     ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            // Header
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Fixed Top Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .pressScale()
+                        .testTag("analyzer_back_button"),
                 ) {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("analyzer_back_button")) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = palette.primaryText)
-                    }
-                    Text(
-                        text = "Storage Analyzer",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = palette.primaryText,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { xRayMode = !xRayMode }) {
-                        Text(if (xRayMode) "Overview" else "X-Ray", color = palette.accent, fontWeight = FontWeight.SemiBold)
-                    }
-                    IconButton(onClick = { viewModel.runStorageAnalysis() }) {
-                        Icon(Icons.Outlined.Refresh, "Rescan storage", tint = palette.primaryText)
-                    }
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = palette.primaryText)
+                }
+                Text(
+                    text = "Storage Analyzer",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = palette.primaryText,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fileNodeSharedElement("bento_title_analyzer"),
+                )
+                TextButton(
+                    onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        xRayMode = !xRayMode
+                    },
+                    modifier = Modifier.pressScale(),
+                ) {
+                    Text(if (xRayMode) "Overview" else "X-Ray", color = palette.accent, fontWeight = FontWeight.SemiBold)
+                }
+                IconButton(
+                    onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.runStorageAnalysis()
+                    },
+                    modifier = Modifier.pressScale(),
+                ) {
+                    Icon(Icons.Outlined.Refresh, "Rescan storage", tint = palette.primaryText)
                 }
             }
 
-            if (findings.isScanning) {
-                item {
-                    Column {
-                        LinearProgressIndicator(
-                            color = palette.accent,
-                            trackColor = palette.divider,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = analysisStatus,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.secondaryText,
+            AnimatedContent(
+                targetState = xRayMode,
+                transitionSpec = {
+                    if (motion.effectivelyReduced) {
+                        fadeIn(snap()) togetherWith fadeOut(snap())
+                    } else {
+                        val dir = if (targetState) 1 else -1
+                        (slideInHorizontally(motion.precisionSpring()) { (it * 0.18f * dir).toInt() } + fadeIn(motion.fastTween(180)))
+                            .togetherWith(slideOutHorizontally(motion.fastTween(140)) { (-it * 0.12f * dir).toInt() } + fadeOut(motion.fastTween(110)))
+                    }
+                },
+                label = "analyzerModeTransition",
+                modifier = Modifier.weight(1f),
+            ) { isXRay ->
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    item {
+                        val scopeSelection = if (scopeRoots.isEmpty()) {
+                            listOf(com.example.ui.components.ENTIRE_ACCESSIBLE_STORAGE)
+                        } else {
+                            scopeRoots
+                        }
+                        com.example.ui.components.SourceSelectionCard(
+                            title = "Analysis Scope",
+                            emptyText = "Entire Accessible Storage",
+                            selectedPaths = scopeSelection,
+                            config = com.example.ui.components.ToolPickerPresets.analyzerScope(),
+                            viewModel = viewModel,
+                            icon = Icons.Outlined.Folder,
+                            allowManualEntry = false,
+                            cardTestTag = "analyzer_scope_card",
+                            onPathsChanged = { chosen ->
+                                if (chosen.isEmpty() || com.example.ui.components.ENTIRE_ACCESSIBLE_STORAGE in chosen) {
+                                    viewModel.setAnalyzerScopeRoots(emptyList())
+                                } else {
+                                    viewModel.setAnalyzerScopeRoots(chosen)
+                                }
+                            },
                         )
                     }
-                }
-            }
 
-            if (xRayMode) {
-                item {
-                    SectionHeaderLabel("Storage X-Ray · Folder Map")
-                }
+                    if (findings.isScanning && showScanningDotIndicator) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                NineDotLoadingIndicator(size = 22.dp)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = analysisStatus,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.secondaryText,
+                                )
+                            }
+                        }
+                    }
+
+                    if (isXRay) {
+                        item {
+                            SectionHeaderLabel("Storage X-Ray · Folder Map")
+                        }
                 item {
                     Surface(
                         color = palette.cardBg,
@@ -216,12 +312,19 @@ fun StorageAnalyzerScreen(
                         }
                     }
                 }
-                items(xRayNodes) { node ->
+                items(xRayNodes, key = { it.path }) { node ->
+                    val animFrac by animateFloatAsState(
+                        targetValue = node.percentageOfParent.coerceIn(0f, 1f),
+                        animationSpec = if (!motion.allowChartAnimation || motion.effectivelyReduced) snap() else motion.precisionSpring(),
+                        label = "xrayBar_${node.path}",
+                    )
                     Surface(
                         color = palette.secondaryBg,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .animateItem()
+                            .pressScale()
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
                                 val f = File(node.path)
@@ -247,7 +350,7 @@ fun StorageAnalyzerScreen(
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             LinearProgressIndicator(
-                                progress = { node.percentageOfParent.coerceIn(0f, 1f) },
+                                progress = { animFrac },
                                 color = if (node.percentageOfParent > 0.35f) palette.accent else palette.darkSurface,
                                 trackColor = palette.divider,
                                 strokeCap = StrokeCap.Round,
@@ -263,8 +366,9 @@ fun StorageAnalyzerScreen(
                     }
                 }
             } else {
-                // Dotted Circular Storage Chart + Legend matching Reference Screen 4
+                // Dotted Circular Storage Chart + Interactive Legend matching Reference Screen 4
                 item {
+                    val activeSeg = segments.firstOrNull { it.label == highlightedCategory }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -273,17 +377,36 @@ fun StorageAnalyzerScreen(
                         DottedCategoryChart(
                             segments = segments,
                             totalBytes = breakdown.totalBytes,
-                            centerTitle = FormatUtils.formatBytes(breakdown.totalBytes),
-                            centerSubtitle = "Total",
+                            centerTitle = FormatUtils.formatBytes(activeSeg?.bytes ?: breakdown.totalBytes),
+                            centerSubtitle = activeSeg?.label ?: "Total",
                             size = 152.dp,
+                            highlightedLabel = highlightedCategory,
                         )
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             segments.forEach { seg ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                val isHighlighted = highlightedCategory == seg.label
+                                val rowBg by animateColorAsState(
+                                    targetValue = if (isHighlighted) palette.cardBg else palette.primaryBg.copy(alpha = 0f),
+                                    animationSpec = if (motion.effectivelyReduced) snap() else motion.fastTween(140),
+                                    label = "segHighlight_${seg.label}",
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pressScale(pressedScale = 0.985f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(rowBg)
+                                        .clickable {
+                                            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            highlightedCategory = if (isHighlighted) null else seg.label
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                ) {
                                     Box(
                                         modifier = Modifier
                                             .size(10.dp)
@@ -293,8 +416,10 @@ fun StorageAnalyzerScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
                                         text = seg.label,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = palette.secondaryText,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Normal,
+                                        ),
+                                        color = if (isHighlighted) palette.primaryText else palette.secondaryText,
                                         modifier = Modifier.weight(1f),
                                     )
                                     Text(
@@ -308,12 +433,14 @@ fun StorageAnalyzerScreen(
                     }
                 }
 
-                // Black Used / Free Split Summary Card
+                // Black Used / Free Split Summary Card (shared container target from Home Storage Card)
                 item {
                     Surface(
                         color = palette.darkSurface,
                         shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fileNodeSharedBounds("home_storage_card", cornerRadius = 22.dp),
                     ) {
                         Row(
                             modifier = Modifier
@@ -432,6 +559,8 @@ fun StorageAnalyzerScreen(
                     }
                 }
             }
+                }
+            }
         }
 
         // Prominent Red Smart Cleanup CTA at bottom
@@ -444,6 +573,7 @@ fun StorageAnalyzerScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 14.dp)
                 .height(54.dp)
+                .pressScale()
                 .testTag("smart_cleanup_button"),
         ) {
             Icon(Icons.Outlined.CleaningServices, null, modifier = Modifier.size(20.dp))
@@ -466,27 +596,33 @@ fun StorageAnalyzerScreen(
                 } else {
                     LazyColumn(modifier = Modifier.height(340.dp)) {
                         items(activeFindingFiles, key = { it.path }) { item ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        if (!item.isDirectory) onOpenFileViewer(item.path)
+                            Column(modifier = Modifier.animateItem()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pressScale(pressedScale = 0.985f)
+                                        .clickable {
+                                            if (!item.isDirectory) onOpenFileViewer(item.path)
+                                        }
+                                        .padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(item.name, style = MaterialTheme.typography.titleSmall, color = palette.primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${FormatUtils.formatBytes(item.sizeBytes)} · ${item.parentPath}", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    .padding(vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.name, style = MaterialTheme.typography.titleSmall, color = palette.primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${FormatUtils.formatBytes(item.sizeBytes)} · ${item.parentPath}", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    IconButton(
+                                        onClick = {
+                                            viewModel.deletePaths(listOf(item.path))
+                                            activeFindingFiles = activeFindingFiles.filterNot { it.path == item.path }
+                                        },
+                                        modifier = Modifier.pressScale(),
+                                    ) {
+                                        Icon(Icons.Outlined.DeleteOutline, "Delete", tint = palette.accent)
+                                    }
                                 }
-                                IconButton(onClick = {
-                                    viewModel.deletePaths(listOf(item.path))
-                                    activeFindingFiles = activeFindingFiles.filterNot { it.path == item.path }
-                                }) {
-                                    Icon(Icons.Outlined.DeleteOutline, "Delete", tint = palette.accent)
-                                }
+                                HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
                             }
-                            HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
                         }
                     }
                 }
@@ -521,27 +657,30 @@ fun StorageAnalyzerScreen(
                 } else {
                     LazyColumn(modifier = Modifier.height(320.dp)) {
                         items(cleanupCandidates, key = { it.item.path }) { cand ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { viewModel.toggleCleanupCandidate(cand.item.path) }
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(
-                                    checked = cand.selected,
-                                    onCheckedChange = { viewModel.toggleCleanupCandidate(cand.item.path) },
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(cand.item.name, style = MaterialTheme.typography.titleSmall, color = palette.primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        "${cand.reason} · ${cand.riskLevel.label} · ${FormatUtils.formatBytes(cand.item.sizeBytes)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (cand.riskLevel == RiskLevel.HIGH) palette.accent else palette.secondaryText,
+                            Column(modifier = Modifier.animateItem()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pressScale(pressedScale = 0.985f)
+                                        .clickable { viewModel.toggleCleanupCandidate(cand.item.path) }
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = cand.selected,
+                                        onCheckedChange = { viewModel.toggleCleanupCandidate(cand.item.path) },
                                     )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(cand.item.name, style = MaterialTheme.typography.titleSmall, color = palette.primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            "${cand.reason} · ${cand.riskLevel.label} · ${FormatUtils.formatBytes(cand.item.sizeBytes)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (cand.riskLevel == RiskLevel.HIGH) palette.accent else palette.secondaryText,
+                                        )
+                                    }
                                 }
+                                HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
                             }
-                            HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
                         }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
@@ -587,10 +726,16 @@ private fun AnalyzerFindingRow(
     onClick: () -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .pressScale(pressedScale = 0.985f)
+            .clickable {
+                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .padding(vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

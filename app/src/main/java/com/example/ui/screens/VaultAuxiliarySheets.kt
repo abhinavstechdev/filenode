@@ -41,6 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -51,7 +53,9 @@ import com.example.data.engine.VaultAuthMethod
 import com.example.data.engine.VaultSessionType
 import com.example.ui.FileNodeViewModel
 import com.example.ui.components.PatternLockView
+import com.example.ui.components.pressScale
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
 import com.example.ui.theme.PureWhite
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -63,6 +67,8 @@ fun VaultPreferencesSheet(
     onRequestOwnerConsole: () -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
     var showResetVaultConfirm by remember { mutableStateOf(false) }
@@ -119,10 +125,11 @@ fun VaultPreferencesSheet(
             if (vaultState.sessionType == VaultSessionType.GENUINE) {
                 OutlinedButton(
                     onClick = {
+                        if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onDismiss()
                         onOpenChangeCredential()
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().pressScale(),
                 ) {
                     Icon(Icons.Outlined.Key, null)
                     Spacer(modifier = Modifier.width(8.dp))
@@ -137,8 +144,10 @@ fun VaultPreferencesSheet(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .pressScale()
                         .clip(RoundedCornerShape(14.dp))
                         .clickable {
+                            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onDismiss()
                             onRequestOwnerConsole()
                         }
@@ -162,9 +171,13 @@ fun VaultPreferencesSheet(
             HorizontalDivider(color = palette.divider)
 
             OutlinedButton(
-                onClick = { showResetVaultConfirm = true },
+                onClick = {
+                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    showResetVaultConfirm = true
+                },
                 modifier = Modifier
                     .fillMaxWidth()
+                    .pressScale()
                     .testTag("vault_reset_fresh_button"),
             ) {
                 Icon(Icons.Outlined.DeleteForever, null, tint = palette.accent)
@@ -208,10 +221,16 @@ private fun VaultSwitchItem(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .pressScale(pressedScale = 0.985f)
+            .clickable {
+                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCheckedChange(!checked)
+            }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -220,7 +239,10 @@ private fun VaultSwitchItem(
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
         }
         Spacer(modifier = Modifier.width(10.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = {
+            if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onCheckedChange(it)
+        })
     }
 }
 

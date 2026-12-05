@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -15,6 +16,7 @@ import com.example.data.model.SmartRule
 import com.example.data.model.SortField
 import com.example.data.model.ViewMode
 import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.MotionPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -35,6 +37,13 @@ data class UserPreferences(
     val confirmDeletes: Boolean = true,
     val hapticFeedback: Boolean = true,
     val reducedMotion: Boolean = false,
+    val motionPreset: MotionPreset = MotionPreset.BALANCED,
+    val animatedClock: Boolean = true,
+    val decorativeDotInteractions: Boolean = true,
+    val animatedStorageCharts: Boolean = true,
+    val sharedElementTransitions: Boolean = true,
+    val animationSpeedScale: Float = 1.0f,
+    val followSystemMotion: Boolean = true,
     val viewMode: ViewMode = ViewMode.STANDARD_LIST,
     val listDensity: ListDensity = ListDensity.STANDARD,
     val sortField: SortField = SortField.NAME,
@@ -67,6 +76,7 @@ data class UserPreferences(
     val startupPath: String = "",
     val restoreLastSession: Boolean = true,
     val lastVisitedPath: String = "",
+    val toolDestinations: Map<String, String> = emptyMap(),
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -84,6 +94,13 @@ class PreferencesRepository(private val context: Context) {
         val CONFIRM_DELETES = booleanPreferencesKey("confirm_deletes")
         val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
         val REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
+        val MOTION_PRESET = stringPreferencesKey("motion_preset")
+        val ANIMATED_CLOCK = booleanPreferencesKey("animated_clock")
+        val DECORATIVE_DOT_INTERACTIONS = booleanPreferencesKey("decorative_dot_interactions")
+        val ANIMATED_STORAGE_CHARTS = booleanPreferencesKey("animated_storage_charts")
+        val SHARED_ELEMENT_TRANSITIONS = booleanPreferencesKey("shared_element_transitions")
+        val ANIMATION_SPEED_SCALE = floatPreferencesKey("animation_speed_scale")
+        val FOLLOW_SYSTEM_MOTION = booleanPreferencesKey("follow_system_motion")
         val VIEW_MODE = stringPreferencesKey("view_mode")
         val LIST_DENSITY = stringPreferencesKey("list_density")
         val SORT_FIELD = stringPreferencesKey("sort_field")
@@ -116,6 +133,7 @@ class PreferencesRepository(private val context: Context) {
         val STARTUP_PATH = stringPreferencesKey("startup_path")
         val RESTORE_SESSION = booleanPreferencesKey("restore_session")
         val LAST_VISITED_PATH = stringPreferencesKey("last_visited_path")
+        val TOOL_DESTINATIONS = stringPreferencesKey("tool_destinations")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -133,6 +151,14 @@ class PreferencesRepository(private val context: Context) {
             confirmDeletes = prefs[Keys.CONFIRM_DELETES] ?: true,
             hapticFeedback = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
             reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
+            motionPreset = prefs[Keys.MOTION_PRESET]?.let { runCatching { MotionPreset.valueOf(it) }.getOrNull() }
+                ?: if (prefs[Keys.REDUCED_MOTION] == true) MotionPreset.REDUCED else MotionPreset.BALANCED,
+            animatedClock = prefs[Keys.ANIMATED_CLOCK] ?: true,
+            decorativeDotInteractions = prefs[Keys.DECORATIVE_DOT_INTERACTIONS] ?: true,
+            animatedStorageCharts = prefs[Keys.ANIMATED_STORAGE_CHARTS] ?: true,
+            sharedElementTransitions = prefs[Keys.SHARED_ELEMENT_TRANSITIONS] ?: true,
+            animationSpeedScale = prefs[Keys.ANIMATION_SPEED_SCALE] ?: 1.0f,
+            followSystemMotion = prefs[Keys.FOLLOW_SYSTEM_MOTION] ?: true,
             viewMode = prefs[Keys.VIEW_MODE]?.let { runCatching { ViewMode.valueOf(it) }.getOrNull() }
                 ?: ViewMode.STANDARD_LIST,
             listDensity = prefs[Keys.LIST_DENSITY]?.let { runCatching { ListDensity.valueOf(it) }.getOrNull() }
@@ -170,6 +196,7 @@ class PreferencesRepository(private val context: Context) {
             startupPath = prefs[Keys.STARTUP_PATH] ?: "",
             restoreLastSession = prefs[Keys.RESTORE_SESSION] ?: true,
             lastVisitedPath = prefs[Keys.LAST_VISITED_PATH] ?: "",
+            toolDestinations = decodeStringMap(prefs[Keys.TOOL_DESTINATIONS]),
         )
     }
 
@@ -185,6 +212,17 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setAccentIndex(index: Int) {
         context.dataStore.edit { it[Keys.ACCENT_INDEX] = index }
+    }
+
+    suspend fun setMotionPreset(preset: MotionPreset) {
+        context.dataStore.edit {
+            it[Keys.MOTION_PRESET] = preset.name
+            it[Keys.REDUCED_MOTION] = preset == MotionPreset.REDUCED
+        }
+    }
+
+    suspend fun setAnimationSpeedScale(scale: Float) {
+        context.dataStore.edit { it[Keys.ANIMATION_SPEED_SCALE] = scale.coerceIn(0.6f, 1.5f) }
     }
 
     suspend fun setViewMode(mode: ViewMode) {
@@ -208,6 +246,15 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setStartupPath(path: String) {
         context.dataStore.edit { it[Keys.STARTUP_PATH] = path }
+    }
+
+    suspend fun saveToolDestination(toolId: String, path: String) {
+        if (toolId.isBlank() || path.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val map = decodeStringMap(prefs[Keys.TOOL_DESTINATIONS]).toMutableMap()
+            map[toolId] = path
+            prefs[Keys.TOOL_DESTINATIONS] = encodeStringMap(map)
+        }
     }
 
     suspend fun setDashboardOrder(order: List<String>) {
@@ -383,6 +430,27 @@ class PreferencesRepository(private val context: Context) {
             val arr = JSONArray(raw)
             List(arr.length()) { idx -> arr.getString(idx) }
         }.getOrDefault(emptyList())
+    }
+
+    private fun encodeStringMap(map: Map<String, String>): String {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        return obj.toString()
+    }
+
+    private fun decodeStringMap(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val result = LinkedHashMap<String, String>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k, "")
+                if (v.isNotEmpty()) result[k] = v
+            }
+            result
+        }.getOrDefault(emptyMap())
     }
 
     private fun decodeRules(raw: String?): List<SmartRule> {

@@ -1,14 +1,17 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,7 +36,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AudioFile
-import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Construction
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
@@ -48,15 +50,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +73,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.FileCategory
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
+import com.example.ui.theme.fileNodeSharedBounds
+import com.example.ui.theme.fileNodeSharedElement
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -111,6 +121,8 @@ fun FileNodeBrandSymbol(
 
 /**
  * Decorative fading dot-matrix grid matching the reference Home clock & Tools header.
+ * Supports one-time wave reveal, refresh wave pulse, and touch-triggered ripple propagation,
+ * while remaining completely static when idle.
  */
 @Composable
 fun DotMatrixPattern(
@@ -118,20 +130,91 @@ fun DotMatrixPattern(
     columns: Int = 7,
     rows: Int = 5,
     dotColor: Color = LocalFileNodePalette.current.secondaryText,
+    playInitialWave: Boolean = false,
+    refreshSignal: Any? = null,
 ) {
-    Canvas(modifier = modifier) {
+    val motion = LocalMotionConfig.current
+    val palette = LocalFileNodePalette.current
+    val waveProgress = remember { Animatable(if (playInitialWave && motion.allowDotGridMotion) 0f else 1f) }
+    val rippleProgress = remember { Animatable(0f) }
+    var rippleOrigin by remember { mutableStateOf(Offset.Unspecified) }
+
+    LaunchedEffect(playInitialWave, motion.allowDotGridMotion) {
+        if (playInitialWave && motion.allowDotGridMotion) {
+            waveProgress.snapTo(0f)
+            waveProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = motion.duration(520), easing = FastOutSlowInEasing),
+            )
+        } else {
+            waveProgress.snapTo(1f)
+        }
+    }
+
+    LaunchedEffect(refreshSignal) {
+        if (refreshSignal != null && refreshSignal != 0 && motion.allowDotGridMotion) {
+            waveProgress.snapTo(0f)
+            waveProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = motion.duration(440), easing = FastOutSlowInEasing),
+            )
+        }
+    }
+
+    LaunchedEffect(rippleOrigin, motion.allowDotGridMotion) {
+        if (rippleOrigin != Offset.Unspecified && motion.allowDotGridMotion) {
+            rippleProgress.snapTo(0f)
+            rippleProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = motion.duration(560), easing = FastOutSlowInEasing),
+            )
+            rippleOrigin = Offset.Unspecified
+        }
+    }
+
+    Canvas(
+        modifier = modifier.pointerInput(motion.allowDotGridMotion) {
+            if (!motion.allowDotGridMotion) return@pointerInput
+            detectTapGestures { offset ->
+                rippleOrigin = offset
+            }
+        }
+    ) {
         val stepX = size.width / columns
         val stepY = size.height / rows
         val maxR = (minOf(stepX, stepY) * 0.24f).coerceAtLeast(1.5f)
+        val diagMax = kotlin.math.hypot(size.width, size.height).coerceAtLeast(1f)
+        val wProg = waveProgress.value
+        val rProg = rippleProgress.value
+
         for (r in 0 until rows) {
             for (c in 0 until columns) {
+                val center = Offset(stepX * (c + 0.5f), stepY * (r + 0.5f))
                 val distRatio = ((c.toFloat() / columns) + (r.toFloat() / rows)) / 2f
-                val alpha = (0.55f - distRatio * 0.4f).coerceIn(0.10f, 0.65f)
-                val radius = maxR * (1f - distRatio * 0.35f)
+                val waveThreshold = distRatio * 0.65f
+                val waveAlpha = ((wProg - waveThreshold) / 0.35f).coerceIn(0f, 1f)
+
+                var rippleBoost = 0f
+                if (rippleOrigin != Offset.Unspecified && rProg < 1f) {
+                    val dist = kotlin.math.hypot(center.x - rippleOrigin.x, center.y - rippleOrigin.y) / diagMax
+                    val ringDelta = kotlin.math.abs(dist - rProg * 0.95f)
+                    if (ringDelta < 0.24f) {
+                        rippleBoost = ((1f - ringDelta / 0.24f) * (1f - rProg)).coerceIn(0f, 1f)
+                    }
+                }
+
+                val baseAlpha = (0.55f - distRatio * 0.4f).coerceIn(0.10f, 0.65f)
+                val finalAlpha = (baseAlpha * waveAlpha + rippleBoost * 0.42f).coerceIn(0.05f, 0.95f)
+                val radius = maxR * (1f - distRatio * 0.35f) * (0.6f + 0.4f * waveAlpha) * (1f + rippleBoost * 0.45f)
+                val color = if (rippleBoost > 0.35f) {
+                    androidx.compose.ui.graphics.lerp(dotColor, palette.accent, rippleBoost * 0.45f)
+                } else {
+                    dotColor
+                }
                 drawCircle(
-                    color = dotColor.copy(alpha = alpha),
+                    color = color.copy(alpha = finalAlpha),
                     radius = radius,
-                    center = Offset(stepX * (c + 0.5f), stepY * (r + 0.5f)),
+                    center = center,
                 )
             }
         }
@@ -149,11 +232,19 @@ fun DottedStorageRing(
     usedColor: Color = LocalFileNodePalette.current.accent,
     freeColor: Color = LocalFileNodePalette.current.inactiveDot,
     reducedMotion: Boolean = false,
+    revealOnAppear: Boolean = true,
     centerContent: @Composable () -> Unit = {},
 ) {
+    val motion = LocalMotionConfig.current
+    val effectiveReduced = reducedMotion || !motion.allowChartAnimation || motion.effectivelyReduced
+    var appeared by remember { mutableStateOf(!revealOnAppear || effectiveReduced) }
+    LaunchedEffect(Unit) {
+        if (!appeared) appeared = true
+    }
+
     val animatedFraction by animateFloatAsState(
-        targetValue = usedFraction.coerceIn(0f, 1f),
-        animationSpec = if (reducedMotion) tween(0) else spring(stiffness = 220f),
+        targetValue = if (appeared) usedFraction.coerceIn(0f, 1f) else 0f,
+        animationSpec = if (effectiveReduced) snap() else motion.precisionSpring(),
         label = "storageRingFraction",
     )
 
@@ -203,6 +294,7 @@ data class RingSegment(
 
 /**
  * Multi-category dotted circular chart matching the Storage Analyzer blueprint.
+ * Smoothly transitions segment fractions and supports category highlight focus.
  */
 @Composable
 fun DottedCategoryChart(
@@ -213,8 +305,25 @@ fun DottedCategoryChart(
     modifier: Modifier = Modifier,
     size: Dp = 148.dp,
     emptyColor: Color = LocalFileNodePalette.current.chartChartFaintDot,
+    highlightedLabel: String? = null,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    var appeared by remember { mutableStateOf(!motion.allowChartAnimation || motion.effectivelyReduced) }
+    LaunchedEffect(Unit) {
+        if (!appeared) appeared = true
+    }
+
+    val safeTotal = totalBytes.coerceAtLeast(1L).toFloat()
+    val animatedFractions = segments.mapIndexed { idx, seg ->
+        val targetFrac = if (appeared) (seg.bytes.toFloat() / safeTotal).coerceIn(0f, 1f) else 0f
+        animateFloatAsState(
+            targetValue = targetFrac,
+            animationSpec = if (!motion.allowChartAnimation || motion.effectivelyReduced) snap() else motion.precisionSpring(),
+            label = "segFrac_$idx",
+        ).value
+    }
+
     Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val outerCount = 32
@@ -225,21 +334,34 @@ fun DottedCategoryChart(
             val innerR = this.size.minDimension * 0.35f
             val dotR = this.size.minDimension * 0.030f
 
-            val safeTotal = totalBytes.coerceAtLeast(1L)
             val outerColors = MutableList(outerCount) { emptyColor }
             val innerColors = MutableList(innerCount) { emptyColor }
+            val outerScales = FloatArray(outerCount) { 1f }
+            val innerScales = FloatArray(innerCount) { 1f }
 
             var outerIdx = 0
             var innerIdx = 0
-            segments.forEach { seg ->
-                val frac = (seg.bytes.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
-                val oCount = (frac * outerCount).roundToInt().coerceAtLeast(if (seg.bytes > 0) 1 else 0)
-                val iCount = (frac * innerCount).roundToInt().coerceAtLeast(if (seg.bytes > 0) 1 else 0)
+            segments.forEachIndexed { idx, seg ->
+                val frac = animatedFractions.getOrElse(idx) { 0f }
+                val isSelected = highlightedLabel != null && seg.label == highlightedLabel
+                val dimOthers = highlightedLabel != null && seg.label != highlightedLabel
+                val segColor = if (dimOthers) seg.color.copy(alpha = 0.25f) else seg.color
+                val dotScale = if (isSelected) 1.26f else 1f
+                val oCount = if (seg.bytes > 0L) (frac * outerCount).roundToInt().coerceAtLeast(1) else 0
+                val iCount = if (seg.bytes > 0L) (frac * innerCount).roundToInt().coerceAtLeast(1) else 0
                 repeat(oCount) {
-                    if (outerIdx < outerCount) outerColors[outerIdx++] = seg.color
+                    if (outerIdx < outerCount) {
+                        outerColors[outerIdx] = segColor
+                        outerScales[outerIdx] = dotScale
+                        outerIdx++
+                    }
                 }
                 repeat(iCount) {
-                    if (innerIdx < innerCount) innerColors[innerIdx++] = seg.color
+                    if (innerIdx < innerCount) {
+                        innerColors[innerIdx] = segColor
+                        innerScales[innerIdx] = dotScale
+                        innerIdx++
+                    }
                 }
             }
 
@@ -247,7 +369,7 @@ fun DottedCategoryChart(
                 val angle = (-PI / 2.0) + (2.0 * PI * i / outerCount)
                 drawCircle(
                     color = outerColors[i],
-                    radius = dotR,
+                    radius = dotR * outerScales[i],
                     center = Offset(cx + (outerR * cos(angle)).toFloat(), cy + (outerR * sin(angle)).toFloat()),
                 )
             }
@@ -255,7 +377,7 @@ fun DottedCategoryChart(
                 val angle = (-PI / 2.0) + (2.0 * PI * i / innerCount)
                 drawCircle(
                     color = innerColors[i],
-                    radius = dotR * 0.88f,
+                    radius = dotR * 0.88f * innerScales[i],
                     center = Offset(cx + (innerR * cos(angle)).toFloat(), cy + (innerR * sin(angle)).toFloat()),
                 )
             }
@@ -291,8 +413,10 @@ fun FileNodeBottomNavigationBar(
     reducedMotion: Boolean = false,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
     val haptic = LocalHapticFeedback.current
     val tabs = MainNavTab.entries
+    val effectiveReduced = reducedMotion || motion.effectivelyReduced
 
     Surface(
         color = palette.navContainerBg,
@@ -311,17 +435,23 @@ fun FileNodeBottomNavigationBar(
         ) {
             val slotWidth = maxWidth / tabs.size
             val selectedIdx = tabs.indexOf(selectedTab).coerceAtLeast(0)
+            val targetOffset = slotWidth * selectedIdx
             val pillOffset by animateDpAsState(
-                targetValue = slotWidth * selectedIdx,
-                animationSpec = if (reducedMotion) tween(0) else spring(stiffness = 450f, dampingRatio = 0.85f),
+                targetValue = targetOffset,
+                animationSpec = if (effectiveReduced) snap() else motion.precisionSpring(lowBounce = true),
                 label = "navCapsuleOffset",
             )
+            // Dynamic horizontal stretch during capsule flight, contracting smoothly on arrival
+            val deltaDp = kotlin.math.abs((targetOffset - pillOffset).value)
+            val stretchExtra = if (effectiveReduced) 0.dp else (deltaDp * 0.24f).dp.coerceAtMost(slotWidth * 0.35f)
+            val movingLeft = targetOffset < pillOffset
+            val renderOffset = if (movingLeft) pillOffset - stretchExtra * 0.5f else pillOffset
 
-            // Sliding rounded black/white capsule indicator
+            // Single morphing capsule indicator
             Box(
                 modifier = Modifier
-                    .offset(x = pillOffset)
-                    .width(slotWidth)
+                    .offset(x = renderOffset)
+                    .width(slotWidth + stretchExtra)
                     .fillMaxHeight()
                     .padding(horizontal = 4.dp)
                     .clip(RoundedCornerShape(28.dp))
@@ -333,8 +463,13 @@ fun FileNodeBottomNavigationBar(
                     val isSelected = tab == selectedTab
                     val tint by animateColorAsState(
                         targetValue = if (isSelected) palette.navSelectedContent else palette.navUnselectedContent,
-                        animationSpec = tween(if (reducedMotion) 0 else 150),
+                        animationSpec = if (effectiveReduced) snap() else motion.fastTween(160),
                         label = "navTint_${tab.name}",
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (isSelected && !effectiveReduced) 1.06f else 1f,
+                        animationSpec = if (effectiveReduced) snap() else motion.precisionSpring(),
+                        label = "navScale_${tab.name}",
                     )
                     Column(
                         modifier = Modifier
@@ -345,7 +480,9 @@ fun FileNodeBottomNavigationBar(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                             ) {
-                                if (hapticEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (hapticEnabled && motion.hapticsEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
                                 onSelectTab(tab)
                             }
                             .testTag("nav_tab_${tab.route}"),
@@ -356,7 +493,12 @@ fun FileNodeBottomNavigationBar(
                             imageVector = tab.icon,
                             contentDescription = tab.label,
                             tint = tint,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                },
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
@@ -383,19 +525,35 @@ fun BentoNavigationCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     highlightedDark: Boolean = false,
+    sharedKey: String? = null,
     testTag: String = "",
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     val bg = if (highlightedDark) palette.darkSurface else palette.cardBg
     val fg = if (highlightedDark) palette.onDarkSurface else palette.primaryText
     val subFg = if (highlightedDark) palette.onDarkSurfaceSecondary else palette.secondaryText
+
+    val sharedContainerMod = if (sharedKey != null) {
+        Modifier.fileNodeSharedBounds("bento_container_$sharedKey", cornerRadius = 20.dp)
+    } else {
+        Modifier
+    }
 
     Surface(
         color = bg,
         shape = RoundedCornerShape(20.dp),
         modifier = modifier
+            .then(sharedContainerMod)
+            .pressScale()
             .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
+            .clickable {
+                if (motion.hapticsEnabled) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onClick()
+            }
             .then(if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier),
     ) {
         Box(
@@ -416,7 +574,9 @@ fun BentoNavigationCard(
                     imageVector = icon,
                     contentDescription = title,
                     tint = fg,
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier
+                        .size(26.dp)
+                        .then(if (sharedKey != null) Modifier.fileNodeSharedElement("bento_icon_$sharedKey") else Modifier),
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(
@@ -425,6 +585,7 @@ fun BentoNavigationCard(
                     color = fg,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = if (sharedKey != null) Modifier.fileNodeSharedElement("bento_title_$sharedKey") else Modifier,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(

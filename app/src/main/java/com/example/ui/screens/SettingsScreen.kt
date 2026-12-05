@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,11 +47,15 @@ import com.example.data.model.ListDensity
 import com.example.data.model.ViewMode
 import com.example.ui.FileNodeViewModel
 import com.example.ui.components.SectionHeaderLabel
+import com.example.ui.components.pressScale
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.FileNodeRed
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFileNodePalette
+import com.example.ui.theme.LocalMotionConfig
+import com.example.ui.theme.MotionPreset
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 val AccentChoices = listOf(
     "Nothing Red" to FileNodeRed,
@@ -56,6 +64,7 @@ val AccentChoices = listOf(
     "Monochrome Slate" to Color(0xFF545454),
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     viewModel: FileNodeViewModel,
@@ -63,6 +72,8 @@ fun SettingsScreen(
     onRequestAllFilesPermission: () -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val hasAllAccess by viewModel.hasAllFilesAccess.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -81,8 +92,12 @@ fun SettingsScreen(
                     AppThemeMode.entries.forEach { mode ->
                         FilterChip(
                             selected = prefs.themeMode == mode,
-                            onClick = { viewModel.setThemeMode(mode) },
+                            onClick = {
+                                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.setThemeMode(mode)
+                            },
                             label = { Text(mode.label.split(" ").last()) },
+                            modifier = Modifier.pressScale(),
                         )
                     }
                 }
@@ -98,9 +113,13 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .size(28.dp)
+                                .pressScale()
                                 .clip(CircleShape)
                                 .background(color)
-                                .clickable { viewModel.setAccentIndex(idx) },
+                                .clickable {
+                                    if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.setAccentIndex(idx)
+                                },
                         ) {
                             if (prefs.accentIndex == idx) {
                                 Box(
@@ -119,10 +138,75 @@ fun SettingsScreen(
                 SettingSwitchRow("Dot-Matrix Clock on Home", "Display clock & dot pattern", prefs.showClock) {
                     viewModel.updateBooleanPref("show_clock", it)
                 }
-                SettingSwitchRow("Reduced Motion", "Minimize transition animations", prefs.reducedMotion) {
+            }
+
+            item {
+                HorizontalDivider(color = palette.divider)
+                Spacer(modifier = Modifier.height(4.dp))
+                SectionHeaderLabel("Motion & Animations")
+            }
+            item {
+                Text("Motion Preset", style = MaterialTheme.typography.bodyMedium, color = palette.primaryText)
+                Spacer(modifier = Modifier.height(4.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    MotionPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = prefs.motionPreset == preset,
+                            onClick = {
+                                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.setMotionPreset(preset)
+                            },
+                            label = { Text(preset.label) },
+                            modifier = Modifier
+                                .pressScale()
+                                .testTag("motion_preset_${preset.name.lowercase()}"),
+                        )
+                    }
+                }
+                Text(
+                    text = prefs.motionPreset.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryText,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("Animation Speed", style = MaterialTheme.typography.bodyMedium, color = palette.primaryText)
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0.75f to "Fast", 1.0f to "Standard", 1.25f to "Relaxed").forEach { (scale, label) ->
+                        FilterChip(
+                            selected = abs(prefs.animationSpeedScale - scale) < 0.05f,
+                            onClick = {
+                                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.setAnimationSpeedScale(scale)
+                            },
+                            label = { Text(label) },
+                            modifier = Modifier.pressScale(),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                SettingSwitchRow("Animated Dot-Matrix Clock", "Transition changed clock digits cleanly", prefs.animatedClock) {
+                    viewModel.updateBooleanPref("animated_clock", it)
+                }
+                SettingSwitchRow("Decorative Dot Interactions", "Wave reveal & tap ripples on dot grids", prefs.decorativeDotInteractions) {
+                    viewModel.updateBooleanPref("decorative_dot_interactions", it)
+                }
+                SettingSwitchRow("Animated Storage Charts", "Smooth ring gauges & X-Ray category bars", prefs.animatedStorageCharts) {
+                    viewModel.updateBooleanPref("animated_storage_charts", it)
+                }
+                SettingSwitchRow("Shared Element Transitions", "Bento card & storage container transforms", prefs.sharedElementTransitions) {
+                    viewModel.updateBooleanPref("shared_element_transitions", it)
+                }
+                SettingSwitchRow("Follow System Motion", "Respect Android device animator duration scale", prefs.followSystemMotion) {
+                    viewModel.updateBooleanPref("follow_system_motion", it)
+                }
+                SettingSwitchRow("Reduced Motion", "Disable decorative motion & instant state changes", prefs.reducedMotion) {
                     viewModel.updateBooleanPref("reduced_motion", it)
                 }
-                SettingSwitchRow("Haptic Feedback", "Subtle tactile response on tabs", prefs.hapticFeedback) {
+                SettingSwitchRow("Haptic Feedback", "Tactile response on navigation, FAB & PIN pad", prefs.hapticFeedback) {
                     viewModel.updateBooleanPref("haptic_feedback", it)
                 }
             }
@@ -140,6 +224,7 @@ fun SettingsScreen(
                             selected = prefs.listDensity == d,
                             onClick = { viewModel.setListDensity(d) },
                             label = { Text(d.label) },
+                            modifier = Modifier.pressScale(),
                         )
                     }
                 }
@@ -151,6 +236,7 @@ fun SettingsScreen(
                             selected = prefs.viewMode == m,
                             onClick = { viewModel.setViewMode(m) },
                             label = { Text(m.label) },
+                            modifier = Modifier.pressScale(),
                         )
                     }
                 }
@@ -202,6 +288,7 @@ fun SettingsScreen(
                             selected = prefs.vaultAutoLockSeconds == sec,
                             onClick = { viewModel.setVaultAutoLock(sec) },
                             label = { Text(lbl) },
+                            modifier = Modifier.pressScale(),
                         )
                     }
                 }
@@ -211,6 +298,7 @@ fun SettingsScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .pressScale()
                         .clip(RoundedCornerShape(14.dp))
                         .clickable { showResetVaultConfirm = true }
                         .testTag("settings_reset_vault_card"),
@@ -239,7 +327,11 @@ fun SettingsScreen(
                 Surface(
                     color = palette.cardBg,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().clickable(onClick = onRequestAllFilesPermission),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pressScale()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onRequestAllFilesPermission),
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
@@ -254,9 +346,12 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                TextButton(onClick = {
-                    scope.launch { exportedJson = viewModel.prefsRepo.exportSettingsJson() }
-                }) {
+                TextButton(
+                    onClick = {
+                        scope.launch { exportedJson = viewModel.prefsRepo.exportSettingsJson() }
+                    },
+                    modifier = Modifier.pressScale(),
+                ) {
                     Text("Export Settings JSON", color = palette.accent)
                 }
             }
@@ -306,10 +401,16 @@ private fun SettingSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val palette = LocalFileNodePalette.current
+    val motion = LocalMotionConfig.current
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .pressScale(pressedScale = 0.99f)
+            .clickable {
+                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCheckedChange(!checked)
+            }
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -318,6 +419,12 @@ private fun SettingSwitchRow(
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = {
+                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCheckedChange(it)
+            },
+        )
     }
 }
