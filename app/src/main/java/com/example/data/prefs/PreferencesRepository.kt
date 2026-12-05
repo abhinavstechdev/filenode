@@ -12,6 +12,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.ListDensity
 import com.example.data.model.SavedWorkspace
+import com.example.data.model.ScanIntensity
+import com.example.data.model.ScanMode
 import com.example.data.model.SmartRule
 import com.example.data.model.SortField
 import com.example.data.model.ViewMode
@@ -77,6 +79,14 @@ data class UserPreferences(
     val restoreLastSession: Boolean = true,
     val lastVisitedPath: String = "",
     val toolDestinations: Map<String, String> = emptyMap(),
+    val defaultScanMode: ScanMode = ScanMode.QUICK,
+    val scanIntensity: ScanIntensity = ScanIntensity.BALANCED,
+    val scanLargeThresholdMb: Int = 50,
+    val scanOldAgeDays: Int = 180,
+    val scanIncludeHidden: Boolean = true,
+    val scanAutoRefresh: Boolean = true,
+    val scanBackgroundEnabled: Boolean = true,
+    val scanExcludedFolders: Set<String> = emptySet(),
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -134,6 +144,14 @@ class PreferencesRepository(private val context: Context) {
         val RESTORE_SESSION = booleanPreferencesKey("restore_session")
         val LAST_VISITED_PATH = stringPreferencesKey("last_visited_path")
         val TOOL_DESTINATIONS = stringPreferencesKey("tool_destinations")
+        val DEFAULT_SCAN_MODE = stringPreferencesKey("default_scan_mode")
+        val SCAN_INTENSITY = stringPreferencesKey("scan_intensity")
+        val SCAN_LARGE_THRESHOLD_MB = intPreferencesKey("scan_large_threshold_mb")
+        val SCAN_OLD_AGE_DAYS = intPreferencesKey("scan_old_age_days")
+        val SCAN_INCLUDE_HIDDEN = booleanPreferencesKey("scan_include_hidden")
+        val SCAN_AUTO_REFRESH = booleanPreferencesKey("scan_auto_refresh")
+        val SCAN_BACKGROUND_ENABLED = booleanPreferencesKey("scan_background_enabled")
+        val SCAN_EXCLUDED_FOLDERS = stringPreferencesKey("scan_excluded_folders")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -197,6 +215,16 @@ class PreferencesRepository(private val context: Context) {
             restoreLastSession = prefs[Keys.RESTORE_SESSION] ?: true,
             lastVisitedPath = prefs[Keys.LAST_VISITED_PATH] ?: "",
             toolDestinations = decodeStringMap(prefs[Keys.TOOL_DESTINATIONS]),
+            defaultScanMode = prefs[Keys.DEFAULT_SCAN_MODE]?.let { runCatching { ScanMode.valueOf(it) }.getOrNull() }
+                ?: ScanMode.QUICK,
+            scanIntensity = prefs[Keys.SCAN_INTENSITY]?.let { runCatching { ScanIntensity.valueOf(it) }.getOrNull() }
+                ?: ScanIntensity.BALANCED,
+            scanLargeThresholdMb = prefs[Keys.SCAN_LARGE_THRESHOLD_MB] ?: 50,
+            scanOldAgeDays = prefs[Keys.SCAN_OLD_AGE_DAYS] ?: 180,
+            scanIncludeHidden = prefs[Keys.SCAN_INCLUDE_HIDDEN] ?: true,
+            scanAutoRefresh = prefs[Keys.SCAN_AUTO_REFRESH] ?: true,
+            scanBackgroundEnabled = prefs[Keys.SCAN_BACKGROUND_ENABLED] ?: true,
+            scanExcludedFolders = decodeStringList(prefs[Keys.SCAN_EXCLUDED_FOLDERS]).toSet(),
         )
     }
 
@@ -208,6 +236,26 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setThemeMode(mode: AppThemeMode) {
         context.dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setDefaultScanMode(mode: ScanMode) {
+        context.dataStore.edit { it[Keys.DEFAULT_SCAN_MODE] = mode.name }
+    }
+
+    suspend fun setScanIntensity(intensity: ScanIntensity) {
+        context.dataStore.edit { it[Keys.SCAN_INTENSITY] = intensity.name }
+    }
+
+    suspend fun setScanLargeThresholdMb(mb: Int) {
+        context.dataStore.edit { it[Keys.SCAN_LARGE_THRESHOLD_MB] = mb.coerceIn(5, 1024) }
+    }
+
+    suspend fun setScanOldAgeDays(days: Int) {
+        context.dataStore.edit { it[Keys.SCAN_OLD_AGE_DAYS] = days.coerceIn(7, 1825) }
+    }
+
+    suspend fun setScanExcludedFolders(paths: Set<String>) {
+        context.dataStore.edit { it[Keys.SCAN_EXCLUDED_FOLDERS] = encodeStringList(paths.toList()) }
     }
 
     suspend fun setAccentIndex(index: Int) {

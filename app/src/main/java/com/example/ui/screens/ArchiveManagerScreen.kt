@@ -14,6 +14,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -76,7 +77,9 @@ import com.example.data.model.OperationStatus
 import com.example.data.model.OperationType
 import com.example.ui.FileNodeViewModel
 import com.example.ui.components.ArchiveMotionGlyph
+import com.example.ui.components.ContextAwareFabMenu
 import com.example.ui.components.DestinationSelectionCard
+import com.example.ui.components.FabMenuAction
 import com.example.ui.components.NineDotLoadingIndicator
 import com.example.ui.components.SectionHeaderLabel
 import com.example.ui.components.SourceSelectionCard
@@ -97,6 +100,7 @@ fun ArchiveManagerScreen(
     viewModel: FileNodeViewModel,
     initialArchiveToBrowse: String? = null,
     initialPathsToCompress: List<String> = emptyList(),
+    initialDestinationFolder: String? = null,
     onBack: () -> Unit,
     onPickFilesForArchive: () -> Unit = {},
     onPickArchiveToExtract: () -> Unit,
@@ -116,12 +120,11 @@ fun ArchiveManagerScreen(
             ?: "FileNode_Archive"
         mutableStateOf(suggested)
     }
-    var destFolder by remember {
-        val initialDest = viewModel.getLastToolDestination("compress")
-            .ifBlank {
-                initialPathsToCompress.firstOrNull()?.let { File(it).parent }
-                    ?: viewModel.defaultAccessibleRoot()
-            }
+    var destFolder by remember(initialDestinationFolder, initialPathsToCompress) {
+        val initialDest = initialDestinationFolder?.takeIf { it.isNotBlank() }
+            ?: viewModel.getLastToolDestination("compress").takeIf { it.isNotBlank() }
+            ?: initialPathsToCompress.firstOrNull()?.let { File(it).parent }
+            ?: viewModel.defaultAccessibleRoot()
         mutableStateOf(initialDest)
     }
     var extractDestFolder by remember {
@@ -132,11 +135,12 @@ fun ArchiveManagerScreen(
     var password by remember { mutableStateOf("") }
     var splitSizeMb by remember { mutableStateOf("") }
     var showArchiveSourcePicker by remember { mutableStateOf(false) }
+    var fabExpanded by remember { mutableStateOf(false) }
     var extractPasswordDialog by remember { mutableStateOf(false) }
     var extractPassword by remember { mutableStateOf("") }
 
-    BackHandler(enabled = showCreateForm) {
-        showCreateForm = false
+    BackHandler(enabled = fabExpanded || showCreateForm) {
+        if (fabExpanded) fabExpanded = false else showCreateForm = false
     }
 
     LaunchedEffect(initialArchiveToBrowse) {
@@ -156,11 +160,14 @@ fun ArchiveManagerScreen(
             it.id !in dismissedOpIds
     }.take(3)
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .fileNodeSharedBounds("bento_container_archive", cornerRadius = 0.dp)
-            .background(palette.primaryBg)
+            .background(palette.primaryBg),
+    ) {
+    Column(
+        modifier = Modifier.fillMaxSize()
     ) {
         // Header
         Row(
@@ -656,6 +663,39 @@ fun ArchiveManagerScreen(
             }
         }
         }
+    }
+
+    val archiveFabActions = remember(showCreateForm) {
+        if (showCreateForm) {
+            emptyList()
+        } else {
+            listOf(
+                FabMenuAction(
+                    id = "archive_create",
+                    label = "Create Archive",
+                    icon = Icons.Outlined.Archive,
+                    testTag = "archive_fab_create",
+                    onClick = { showCreateForm = true },
+                ),
+                FabMenuAction(
+                    id = "archive_select_extract",
+                    label = "Select Archive for Extraction",
+                    icon = Icons.Outlined.FolderZip,
+                    testTag = "archive_fab_extract",
+                    onClick = { showArchiveSourcePicker = true },
+                ),
+            )
+        }
+    }
+
+    ContextAwareFabMenu(
+        actions = archiveFabActions,
+        visible = !showCreateForm,
+        expanded = fabExpanded,
+        onExpandedChange = { fabExpanded = it },
+        fabTestTag = "archive_fab_button",
+        fabContentDescription = "Archive Actions",
+    )
     }
 
     if (extractPasswordDialog) {

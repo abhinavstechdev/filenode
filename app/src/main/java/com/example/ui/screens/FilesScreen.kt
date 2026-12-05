@@ -50,7 +50,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.BookmarkRemove
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -64,12 +66,14 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FileCopy
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Hexagon
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Security
@@ -99,7 +103,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -109,7 +115,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -117,6 +125,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.model.FileCategory
 import com.example.data.model.FileNodeItem
 import com.example.data.model.ListDensity
@@ -124,10 +133,14 @@ import com.example.data.model.SortField
 import com.example.data.model.ViewMode
 import com.example.ui.FileNodeViewModel
 import com.example.ui.components.AnimatedCountLabel
+import com.example.ui.components.ContextAwareFabMenu
+import com.example.ui.components.DeviceFolderPickerDialog
+import com.example.ui.components.FabMenuAction
 import com.example.ui.components.FileNodeAnimatedChip
 import com.example.ui.components.FileNodeEmptyState
 import com.example.ui.components.MinimalSkeletonRow
 import com.example.ui.components.NineDotLoadingIndicator
+import com.example.ui.components.UniversalSelectionValidator
 import com.example.ui.components.iconForFile
 import com.example.ui.components.pressScale
 import com.example.ui.theme.LocalFileNodePalette
@@ -135,7 +148,9 @@ import com.example.ui.theme.LocalMotionConfig
 import com.example.ui.theme.fileNodeSharedBounds
 import com.example.ui.theme.fileNodeSharedElement
 import com.example.util.FormatUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -146,7 +161,8 @@ fun FilesScreen(
     onOpenFileViewer: (String) -> Unit,
     onOpenFileInspector: (String) -> Unit,
     onOpenArchiveBrowser: (String) -> Unit,
-    onOpenCreateArchive: (List<String>) -> Unit,
+    onOpenCreateArchive: (List<String>, String) -> Unit,
+    onRequestImportFiles: (String) -> Unit = {},
     onOpenBatchRename: (List<String>) -> Unit,
     onOpenCompare: (List<String>) -> Unit = {},
     onOpenSplitMerge: (List<String>) -> Unit = {},
@@ -186,18 +202,52 @@ fun FilesScreen(
     var deletePermanent by remember { mutableStateOf(false) }
     var newFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    var newFolderDestPath by remember { mutableStateOf("") }
+    var showNewFolderDestPicker by remember { mutableStateOf(false) }
+    var newFileDialog by remember { mutableStateOf(false) }
+    var newFileName by remember { mutableStateOf("") }
+    var newFileDestPath by remember { mutableStateOf("") }
+    var showNewFileDestPicker by remember { mutableStateOf(false) }
+    var fabExpanded by remember { mutableStateOf(false) }
+    var storageFooterHeightPx by remember { mutableIntStateOf(0) }
     var hideWarningTarget by remember { mutableStateOf<FileNodeItem?>(null) }
-
-    BackHandler(enabled = selectedPaths.isNotEmpty() || (activeTab != null && File(activeTab.path).parentFile?.canRead() == true)) {
-        if (selectedPaths.isNotEmpty()) {
-            viewModel.clearSelection()
-        } else {
-            viewModel.navigateUp()
-        }
-    }
 
     val currentPath = activeTab?.path ?: viewModel.defaultAccessibleRoot()
     val currentItems = activeTab?.items ?: emptyList()
+    val itemByPath = remember(currentItems) { currentItems.associateBy { it.path } }
+    val isCategoryOverview = selectedCategory != FileCategory.ALL
+    val dirAccessState by produceState(
+        initialValue = Triple(false, false, false),
+        key1 = currentPath,
+        key2 = hasAllAccess,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            if (currentPath.startsWith("content://") || UniversalSelectionValidator.isVaultRestrictedPath(currentPath)) {
+                Triple(false, false, false)
+            } else {
+                val f = File(currentPath)
+                val readable = f.exists() && f.isDirectory && f.canRead()
+                val writable = readable && f.canWrite()
+                val canUp = f.parentFile?.canRead() == true
+                Triple(readable, writable, canUp)
+            }
+        }
+    }
+    val isReadableDir = dirAccessState.first
+    val isWritableDir = dirAccessState.second
+    val canNavigateUp = dirAccessState.third
+    val currentDirLabel = remember(currentPath) {
+        currentPath.substringAfterLast('/').ifEmpty { "Storage" }
+    }
+    val isCurrentBookmarked = currentPath in prefs.bookmarks
+
+    BackHandler(enabled = fabExpanded || selectedPaths.isNotEmpty() || canNavigateUp) {
+        when {
+            fabExpanded -> fabExpanded = false
+            selectedPaths.isNotEmpty() -> viewModel.clearSelection()
+            else -> viewModel.navigateUp()
+        }
+    }
 
     // Delay loading indicator >120ms so fast folder switches never flash spinners
     var showDelayedLoader by remember { mutableStateOf(false) }
@@ -210,11 +260,14 @@ fun FilesScreen(
         }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .fileNodeSharedBounds("bento_container_files", cornerRadius = 0.dp)
-            .background(palette.primaryBg)
+            .background(palette.primaryBg),
+    ) {
+    Column(
+        modifier = Modifier.fillMaxSize()
     ) {
         // Animated Explorer Header <-> Contextual Selection Bar
         AnimatedContent(
@@ -275,7 +328,7 @@ fun FilesScreen(
                             SelectionActionChip("Compress", Icons.Outlined.Archive) {
                                 val list = selectedPaths.toList()
                                 viewModel.clearSelection()
-                                onOpenCreateArchive(list)
+                                onOpenCreateArchive(list, currentPath)
                             }
                             SelectionActionChip("Rename", Icons.Outlined.DriveFileRenameOutline) {
                                 val list = selectedPaths.toList()
@@ -296,7 +349,9 @@ fun FilesScreen(
                                     onOpenSplitMerge(selectedPartFiles)
                                 }
                             }
-                            val selectedRegularFiles = selectedPaths.filter { File(it).isFile }
+                            val selectedRegularFiles = remember(selectedPaths, itemByPath) {
+                                selectedPaths.filter { itemByPath[it]?.isDirectory == false }
+                            }
                             if (selectedRegularFiles.isNotEmpty()) {
                                 SelectionActionChip("Checksum", Icons.Outlined.Tag) {
                                     viewModel.clearSelection()
@@ -367,7 +422,7 @@ fun FilesScreen(
                         }
                     }
                     AnimatedVisibility(
-                        visible = clipboard.paths.isNotEmpty(),
+                        visible = clipboard.paths.isNotEmpty() && isWritableDir && !isCategoryOverview,
                         enter = fadeIn(motion.fastTween(150)),
                         exit = fadeOut(motion.fastTween(110)),
                     ) {
@@ -396,11 +451,18 @@ fun FilesScreen(
                         expanded = showOverflowMenu,
                         onDismissRequest = { showOverflowMenu = false },
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("New Folder") },
-                            leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, null) },
-                            onClick = { showOverflowMenu = false; newFolderDialog = true },
-                        )
+                        if (isWritableDir && !isCategoryOverview) {
+                            DropdownMenuItem(
+                                text = { Text("New Folder") },
+                                leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    newFolderDestPath = currentPath
+                                    newFolderName = ""
+                                    newFolderDialog = true
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("New Tab") },
                             leadingIcon = { Icon(Icons.Outlined.Add, null) },
@@ -741,7 +803,11 @@ fun FilesScreen(
                         title = "No files in this view",
                         subtitle = "Create a folder or adjust your category filter.",
                         actionLabel = "Create Folder",
-                        onAction = { newFolderDialog = true },
+                        onAction = {
+                            newFolderDestPath = currentPath
+                            newFolderName = ""
+                            newFolderDialog = true
+                        },
                     )
                 } else if (state == 3) {
                     Row(modifier = Modifier.fillMaxSize()) {
@@ -824,7 +890,7 @@ fun FilesScreen(
                     LazyVerticalGrid(
                         state = gridState,
                         columns = GridCells.Fixed(cols),
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -859,8 +925,15 @@ fun FilesScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     if (prefs.showThumbnails && item.category == FileCategory.IMAGES && !item.isDirectory) {
+                                        val thumbReq = remember(item.path) {
+                                            ImageRequest.Builder(context)
+                                                .data(File(item.path))
+                                                .size(168)
+                                                .crossfade(false)
+                                                .build()
+                                        }
                                         AsyncImage(
-                                            model = File(item.path),
+                                            model = thumbReq,
                                             contentDescription = item.name,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
@@ -891,10 +964,11 @@ fun FilesScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 12.dp),
+                        contentPadding = PaddingValues(bottom = 88.dp),
                     ) {
+                        val animateRows = motion.allowStagger && currentItems.size <= 80
                         itemsIndexed(currentItems, key = { _, item -> item.path }) { idx, item ->
-                            Column(modifier = Modifier.animateItem()) {
+                            Column(modifier = if (animateRows) Modifier.animateItem() else Modifier) {
                                 FileListRow(
                                     item = item,
                                     density = prefs.listDensity,
@@ -932,20 +1006,26 @@ fun FilesScreen(
         }
 
         // Storage Footer Card matching Reference Screen 2
-        if (prefs.showStorageFooter) {
-            val primaryVol = volumes.firstOrNull { currentPath.startsWith(it.path) } ?: volumes.firstOrNull()
-            if (primaryVol != null) {
-                val animatedVolProgress by animateFloatAsState(
-                    targetValue = (primaryVol.usedPercent / 100f).coerceIn(0f, 1f),
-                    animationSpec = if (motion.effectivelyReduced || !motion.allowChartAnimation) snap() else motion.precisionSpring(),
-                    label = "footerStorageProgress",
-                )
+        val primaryVol = remember(volumes, currentPath) {
+            volumes.firstOrNull { currentPath.startsWith(it.path) } ?: volumes.firstOrNull()
+        }
+        val storageFooterVisible = prefs.showStorageFooter && primaryVol != null
+        if (storageFooterVisible && primaryVol != null) {
+            val animatedVolProgress by animateFloatAsState(
+                targetValue = (primaryVol.usedPercent / 100f).coerceIn(0f, 1f),
+                animationSpec = if (motion.effectivelyReduced || !motion.allowChartAnimation) snap() else motion.precisionSpring(),
+                label = "footerStorageProgress",
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { storageFooterHeightPx = it.height }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
                 Surface(
                     color = palette.cardBg,
                     shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Row(
@@ -991,7 +1071,115 @@ fun FilesScreen(
                     }
                 }
             }
+        } else {
+            LaunchedEffect(Unit) { storageFooterHeightPx = 0 }
         }
+    }
+
+    val filesFabActions = buildList {
+        if (isWritableDir && !isCategoryOverview) {
+            add(
+                FabMenuAction(
+                    id = "create_folder",
+                    label = "Create Folder",
+                    icon = Icons.Outlined.CreateNewFolder,
+                    subtitle = "In $currentDirLabel",
+                    testTag = "files_fab_create_folder",
+                    onClick = {
+                        newFolderDestPath = currentPath
+                        newFolderName = ""
+                        newFolderDialog = true
+                    },
+                )
+            )
+            add(
+                FabMenuAction(
+                    id = "create_file",
+                    label = "Create File",
+                    icon = Icons.Outlined.NoteAdd,
+                    subtitle = "In $currentDirLabel",
+                    testTag = "files_fab_create_file",
+                    onClick = {
+                        newFileDestPath = currentPath
+                        newFileName = ""
+                        newFileDialog = true
+                    },
+                )
+            )
+            add(
+                FabMenuAction(
+                    id = "create_archive",
+                    label = "Create Archive",
+                    icon = Icons.Outlined.Archive,
+                    subtitle = if (selectedPaths.isNotEmpty()) "${selectedPaths.size} selected" else "Save to $currentDirLabel",
+                    testTag = "files_fab_create_archive",
+                    onClick = {
+                        onOpenCreateArchive(selectedPaths.toList(), currentPath)
+                    },
+                )
+            )
+            add(
+                FabMenuAction(
+                    id = "import_files",
+                    label = "Import Files",
+                    icon = Icons.Outlined.FileUpload,
+                    subtitle = "Into $currentDirLabel",
+                    testTag = "files_fab_import_files",
+                    onClick = {
+                        onRequestImportFiles(currentPath)
+                    },
+                )
+            )
+            if (clipboard.paths.isNotEmpty()) {
+                add(
+                    FabMenuAction(
+                        id = "paste",
+                        label = "Paste (${clipboard.paths.size})",
+                        icon = Icons.Outlined.ContentPaste,
+                        subtitle = "Into $currentDirLabel",
+                        testTag = "files_fab_paste",
+                        onClick = {
+                            viewModel.pasteClipboard(currentPath)
+                        },
+                    )
+                )
+            }
+        }
+        if (isReadableDir && !isCategoryOverview) {
+            add(
+                FabMenuAction(
+                    id = "bookmark_current",
+                    label = if (isCurrentBookmarked) "Remove Bookmark" else "Bookmark Current Folder",
+                    icon = if (isCurrentBookmarked) Icons.Outlined.BookmarkRemove else Icons.Outlined.BookmarkAdd,
+                    subtitle = currentDirLabel,
+                    testTag = "files_fab_bookmark",
+                    onClick = {
+                        viewModel.toggleBookmark(currentPath)
+                        viewModel.showMessage(
+                            if (isCurrentBookmarked) "Removed bookmark for $currentDirLabel"
+                            else "Bookmarked $currentDirLabel",
+                        )
+                    },
+                )
+            )
+        }
+    }
+
+    val density = LocalDensity.current
+    val fabBottomOffset = if (prefs.showStorageFooter && storageFooterHeightPx > 0) {
+        with(density) { storageFooterHeightPx.toDp() } + 12.dp
+    } else {
+        18.dp
+    }
+
+    ContextAwareFabMenu(
+        actions = filesFabActions,
+        expanded = fabExpanded,
+        onExpandedChange = { fabExpanded = it },
+        bottomOffset = fabBottomOffset,
+        fabTestTag = "files_fab_button",
+        fabContentDescription = "Files Actions",
+    )
     }
 
     // File Context Bottom Sheet
@@ -1053,7 +1241,7 @@ fun FilesScreen(
                 }
                 ContextSheetAction("Compress", Icons.Outlined.Archive) {
                     contextItem = null
-                    onOpenCreateArchive(listOf(item.path))
+                    onOpenCreateArchive(listOf(item.path), currentPath)
                 }
                 ContextSheetAction("Compare With...", Icons.Outlined.CompareArrows) {
                     contextItem = null
@@ -1248,28 +1436,146 @@ fun FilesScreen(
         )
     }
 
-    // New Folder Dialog
+    // New Folder Dialog (directory-aware with optional destination picker)
     if (newFolderDialog) {
+        val effectiveDest = newFolderDestPath.ifBlank { currentPath }
         AlertDialog(
             onDismissRequest = { newFolderDialog = false },
-            title = { Text("New Folder") },
+            title = { Text("Create Folder") },
             text = {
-                OutlinedTextField(
-                    value = newFolderName,
-                    onValueChange = { newFolderName = it },
-                    singleLine = true,
-                    label = { Text("Folder name") },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = { newFolderName = it },
+                        singleLine = true,
+                        label = { Text("Folder name") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Surface(
+                        color = palette.secondaryBg,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.Folder, null, tint = palette.secondaryText, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Location", style = MaterialTheme.typography.labelSmall, color = palette.secondaryText)
+                                Text(
+                                    text = File(effectiveDest).name.ifEmpty { effectiveDest },
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.primaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            TextButton(onClick = { showNewFolderDestPicker = true }) {
+                                Text("Change", color = palette.accent)
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    viewModel.createFolder(currentPath, newFolderName)
-                    newFolderName = ""
-                    newFolderDialog = false
-                }) { Text("Create") }
+                TextButton(
+                    enabled = newFolderName.isNotBlank(),
+                    onClick = {
+                        viewModel.createFolder(effectiveDest, newFolderName)
+                        newFolderName = ""
+                        newFolderDialog = false
+                    },
+                ) { Text("Create") }
             },
             dismissButton = {
                 TextButton(onClick = { newFolderDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showNewFolderDestPicker) {
+        DeviceFolderPickerDialog(
+            viewModel = viewModel,
+            initialPath = newFolderDestPath.ifBlank { currentPath },
+            title = "Choose Folder Location",
+            onDismiss = { showNewFolderDestPicker = false },
+            onFolderSelected = { chosen ->
+                newFolderDestPath = chosen
+                showNewFolderDestPicker = false
+            },
+        )
+    }
+
+    // New File Dialog (directory-aware with optional destination picker)
+    if (newFileDialog) {
+        val effectiveDest = newFileDestPath.ifBlank { currentPath }
+        AlertDialog(
+            onDismissRequest = { newFileDialog = false },
+            title = { Text("Create File") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newFileName,
+                        onValueChange = { newFileName = it },
+                        singleLine = true,
+                        label = { Text("File name (e.g. notes.txt)") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Surface(
+                        color = palette.secondaryBg,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.Folder, null, tint = palette.secondaryText, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Location", style = MaterialTheme.typography.labelSmall, color = palette.secondaryText)
+                                Text(
+                                    text = File(effectiveDest).name.ifEmpty { effectiveDest },
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.primaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            TextButton(onClick = { showNewFileDestPicker = true }) {
+                                Text("Change", color = palette.accent)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newFileName.isNotBlank(),
+                    onClick = {
+                        viewModel.createFile(effectiveDest, newFileName)
+                        newFileName = ""
+                        newFileDialog = false
+                    },
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { newFileDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showNewFileDestPicker) {
+        DeviceFolderPickerDialog(
+            viewModel = viewModel,
+            initialPath = newFileDestPath.ifBlank { currentPath },
+            title = "Choose File Location",
+            onDismiss = { showNewFileDestPicker = false },
+            onFolderSelected = { chosen ->
+                newFileDestPath = chosen
+                showNewFileDestPicker = false
             },
         )
     }
@@ -1384,8 +1690,16 @@ fun FileListRow(
                     modifier = Modifier.size(24.dp),
                 )
             } else if (showThumbnails && !item.isDirectory && item.category == FileCategory.IMAGES) {
+                val context = LocalContext.current
+                val thumbReq = remember(item.path) {
+                    ImageRequest.Builder(context)
+                        .data(File(item.path))
+                        .size(96)
+                        .crossfade(false)
+                        .build()
+                }
                 AsyncImage(
-                    model = File(item.path),
+                    model = thumbReq,
                     contentDescription = item.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier

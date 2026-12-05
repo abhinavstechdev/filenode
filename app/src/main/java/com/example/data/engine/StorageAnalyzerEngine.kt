@@ -12,19 +12,58 @@ import com.example.data.model.FileCategory
 import com.example.data.model.FileNodeItem
 import com.example.data.model.FolderSizeNode
 import com.example.data.model.RiskLevel
+import com.example.data.model.ScanIntensity
+import com.example.data.model.ScanLifecycleState
+import com.example.data.model.ScanMode
+import com.example.data.model.ScanPhase
 import com.example.data.model.StorageBreakdown
+import com.example.data.model.StorageScanProgress
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.File
 import java.io.FileInputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+class ScanControl {
+    val cancelled = AtomicBoolean(false)
+    val paused = MutableStateFlow(false)
+
+    fun pause() {
+        if (!cancelled.get()) paused.value = true
+    }
+
+    fun resume() {
+        paused.value = false
+    }
+
+    fun cancel() {
+        cancelled.set(true)
+        paused.value = false
+    }
+
+    suspend fun awaitIfPaused() {
+        if (cancelled.get()) throw CancellationException("Scan cancelled")
+        if (paused.value) {
+            paused.first { !it || cancelled.get() }
+            if (cancelled.get()) throw CancellationException("Scan cancelled")
+        }
+    }
+}
 
 class StorageAnalyzerEngine(
     private val context: Context,
@@ -152,28 +191,30 @@ class StorageAnalyzerEngine(
     }
 
     /**
-     * Single-pass parallel storage analyzer:
-     * 1) Immediately emits StatFs/StorageStatsManager + Apps overview (< 20ms).
-     * 2) Runs one bounded-parallel filesystem walk across top-level folders to compute
-     *    both StorageBreakdown, AnalyzerFindings (except duplicates), and X-Ray root folder map.
-     * 3) Runs 2-stage duplicate verification: 24 KB head+mid+tail partial fingerprint pre-filter
-     *    in parallel, followed by parallel full SHA-256 only when partial fingerprints collide.
+     * Unified 3-mode storage analysis:
+     * - QUICK: Instant StatFs/StorageStatsManager + Apps + MediaStore category overview (no filesystem walk/hashing).
+     * - STANDARD: Cooperative single-pass iterative walk with progressive updates, circular-ref guard, pause/cancel.
+     * - DEEP: STANDARD + 2-stage size-grouped SHA-256 duplicate verification.
      */
-    suspend fun runFastUnifiedAnalysis(
+    suspend fun runUnifiedAnalysis(
         roots: List<String>,
+        mode: ScanMode = ScanMode.STANDARD,
+        intensity: ScanIntensity = ScanIntensity.BALANCED,
         largeThresholdBytes: Long = 50L * 1024L * 1024L,
         oldAgeDays: Int = 180,
-        onProgress: suspend (breakdown: StorageBreakdown, findings: AnalyzerFindings, phaseLabel: String) -> Unit,
+        includeHidden: Boolean = true,
+        excludedFolders: Set<String> = emptySet(),
+        control: ScanControl = ScanControl(),
+        onProgress: suspend (breakdown: StorageBreakdown, findings: AnalyzerFindings, progress: StorageScanProgress) -> Unit,
     ): Pair<StorageBreakdown, AnalyzerFindings> = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val oldCutoff = now - (oldAgeDays.toLong() * 24L * 60L * 60L * 1000L)
-        val archiveOldCutoff = now - (30L * 24L * 3600L * 1000L)
+        val startMs = System.currentTimeMillis()
+        val oldCutoff = startMs - (oldAgeDays.toLong() * 24L * 60L * 60L * 1000L)
+        val archiveOldCutoff = startMs - (30L * 24L * 3600L * 1000L)
 
-        // Stage 0: Instant physical & app stats
+        // Phase 1: Storage Discovery (instant StatFs / StorageStatsManager)
         val (totalBytes, usedBytes, freeBytes) = readPhysicalStorageStats()
-        val appsDeferred = async { readInstalledAppsBytes(forceRefresh = true) }
-        val quickApps = if (cachedAppsBytes >= 0L) cachedAppsBytes else 0L
-        val quickBreakdown = StorageBreakdown(
+        val quickApps = if (cachedAppsBytes >= 0L) cachedAppsBytes else readInstalledAppsBytes(forceRefresh = false)
+        val phase1Breakdown = StorageBreakdown(
             totalBytes = totalBytes,
             usedBytes = usedBytes,
             freeBytes = freeBytes,
@@ -182,35 +223,155 @@ class StorageAnalyzerEngine(
             hasFullStorageAccess = fileEngine.hasAllFilesAccess(),
         )
         onProgress(
-            quickBreakdown,
-            AnalyzerFindings(isScanning = true),
-            "Scanning folders & storage breakdown...",
+            phase1Breakdown,
+            AnalyzerFindings(isScanning = mode != ScanMode.QUICK, isPartial = true, scanMode = mode),
+            StorageScanProgress(
+                mode = mode,
+                state = ScanLifecycleState.SCANNING,
+                phase = ScanPhase.STORAGE_DISCOVERY,
+                elapsedMs = System.currentTimeMillis() - startMs,
+                progressFraction = if (mode == ScanMode.QUICK) 0.5f else null,
+                supportsPause = mode != ScanMode.QUICK,
+            ),
         )
 
-        // Stage 1: Single-pass bounded-parallel traversal
-        val uniqueRoots = deduplicateRoots(roots)
+        if (mode == ScanMode.QUICK) {
+            val appsBytes = readInstalledAppsBytes(forceRefresh = false)
+            val mediaSizes = queryMediaStoreCategorySizes()
+            val accounted = appsBytes + mediaSizes.values.sum()
+            val quickFinal = phase1Breakdown.copy(
+                appsBytes = appsBytes,
+                imagesBytes = mediaSizes[FileCategory.IMAGES] ?: 0L,
+                videosBytes = mediaSizes[FileCategory.VIDEOS] ?: 0L,
+                audioBytes = mediaSizes[FileCategory.AUDIO] ?: 0L,
+                docsBytes = mediaSizes[FileCategory.DOCUMENTS] ?: 0L,
+                archivesBytes = mediaSizes[FileCategory.ARCHIVES] ?: 0L,
+                systemBytes = (usedBytes - accounted).coerceAtLeast(0L),
+            )
+            val quickFindings = AnalyzerFindings(
+                lastScannedAt = System.currentTimeMillis(),
+                isScanning = false,
+                isPartial = false,
+                scanMode = ScanMode.QUICK,
+            )
+            onProgress(
+                quickFinal,
+                quickFindings,
+                StorageScanProgress(
+                    mode = ScanMode.QUICK,
+                    state = ScanLifecycleState.COMPLETED,
+                    phase = ScanPhase.COMPLETE,
+                    bytesAnalyzed = accounted,
+                    elapsedMs = System.currentTimeMillis() - startMs,
+                    progressFraction = 1f,
+                    supportsPause = false,
+                ),
+            )
+            return@withContext quickFinal to quickFindings
+        }
+
+        // Phase 2 & 3: Cooperative bounded-parallel iterative walk
+        val appsDeferred = async { readInstalledAppsBytes(forceRefresh = true) }
+        val uniqueRoots = deduplicateRoots(roots).filterNot { root ->
+            excludedFolders.any { ex -> root.absolutePath.startsWith(ex) }
+        }
         val primaryRootPath = uniqueRoots.firstOrNull()?.absolutePath
-        val semaphore = Semaphore(6)
+        val visitedCanonical = ConcurrentHashMap.newKeySet<String>()
+        val semaphore = Semaphore(intensity.concurrency)
+
+        val liveImages = AtomicLong(0L)
+        val liveVideos = AtomicLong(0L)
+        val liveAudio = AtomicLong(0L)
+        val liveDocs = AtomicLong(0L)
+        val liveArchives = AtomicLong(0L)
+        val liveOthers = AtomicLong(0L)
+        val liveFilesCount = AtomicInteger(0)
+        val liveDirsCount = AtomicInteger(0)
+        val liveInaccessibleCount = AtomicInteger(0)
+        val liveBytesAnalyzed = AtomicLong(0L)
+        val currentFolderLabel = java.util.concurrent.atomic.AtomicReference("")
+        val lastProgressEmitMs = AtomicLong(0L)
+
+        suspend fun maybeEmitProgressive(force: Boolean = false) {
+            if (control.cancelled.get()) return
+            val now = System.currentTimeMillis()
+            val prev = lastProgressEmitMs.get()
+            if (!force && (now - prev) < 220L) return
+            if (!lastProgressEmitMs.compareAndSet(prev, now)) return
+
+            val img = liveImages.get()
+            val vid = liveVideos.get()
+            val aud = liveAudio.get()
+            val doc = liveDocs.get()
+            val arc = liveArchives.get()
+            val oth = liveOthers.get()
+            val analyzed = liveBytesAnalyzed.get()
+            val apps = if (cachedAppsBytes >= 0L) cachedAppsBytes else quickApps
+            val accounted = apps + img + vid + aud + doc + arc + oth
+            val progBreakdown = phase1Breakdown.copy(
+                appsBytes = apps,
+                imagesBytes = img,
+                videosBytes = vid,
+                audioBytes = aud,
+                docsBytes = doc,
+                archivesBytes = arc,
+                othersBytes = oth,
+                systemBytes = (usedBytes - accounted).coerceAtLeast(0L),
+            )
+            val estFrac = if (usedBytes > 0L) (accounted.toFloat() / usedBytes.toFloat()).coerceIn(0.05f, 0.92f) else null
+            onProgress(
+                progBreakdown,
+                AnalyzerFindings(
+                    lastScannedAt = now,
+                    isScanning = true,
+                    isPartial = true,
+                    scanMode = mode,
+                    scannedDirectories = liveDirsCount.get(),
+                    inaccessibleDirectories = liveInaccessibleCount.get(),
+                ),
+                StorageScanProgress(
+                    mode = mode,
+                    state = if (control.paused.value) ScanLifecycleState.PAUSED else ScanLifecycleState.SCANNING,
+                    phase = ScanPhase.FILE_DISCOVERY,
+                    currentFolder = currentFolderLabel.get(),
+                    filesDiscovered = liveFilesCount.get(),
+                    foldersScanned = liveDirsCount.get(),
+                    inaccessibleFolders = liveInaccessibleCount.get(),
+                    bytesAnalyzed = analyzed,
+                    elapsedMs = now - startMs,
+                    progressFraction = estFrac,
+                    supportsPause = true,
+                ),
+            )
+        }
 
         val workerResults = coroutineScope {
             val tasks = mutableListOf<kotlinx.coroutines.Deferred<DirWalkAccumulator>>()
             for (root in uniqueRoots) {
-                if (!root.exists() || !root.canRead()) continue
+                if (control.cancelled.get()) break
+                if (!root.exists() || !root.canRead()) {
+                    liveInaccessibleCount.incrementAndGet()
+                    continue
+                }
+                val rootCanon = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+                if (!visitedCanonical.add(rootCanon)) continue
+
                 val children = root.listFiles() ?: continue
                 val isPrimaryRoot = root.absolutePath == primaryRootPath
                 val isRootDl = root.absolutePath.endsWith("/Download")
 
-                // Accumulate root-level files in one lightweight accumulator
                 val rootFilesAcc = DirWalkAccumulator()
                 rootFilesAcc.scannedDirs = 1
+                liveDirsCount.incrementAndGet()
                 val subDirs = ArrayList<File>()
                 for (child in children) {
+                    if (control.cancelled.get()) break
                     if (child.isDirectory) {
-                        if (!isRestrictedAndroidSubdir(child)) {
-                            subDirs.add(child)
+                        if (!isRestrictedAndroidSubdir(child) && excludedFolders.none { child.absolutePath.startsWith(it) }) {
+                            if (includeHidden || !child.name.startsWith(".")) subDirs.add(child)
                         }
-                    } else {
-                        processFileFast(
+                    } else if (includeHidden || !child.name.startsWith(".")) {
+                        val len = processFileFast(
                             file = child,
                             inDownloads = isRootDl,
                             inCache = false,
@@ -220,6 +381,8 @@ class StorageAnalyzerEngine(
                             archiveOldCutoff = archiveOldCutoff,
                             acc = rootFilesAcc,
                         )
+                        liveFilesCount.incrementAndGet()
+                        liveBytesAnalyzed.addAndGet(len)
                     }
                 }
                 tasks.add(async(Dispatchers.IO) { rootFilesAcc })
@@ -229,22 +392,45 @@ class StorageAnalyzerEngine(
                         async(Dispatchers.IO) {
                             semaphore.withPermit {
                                 val acc = DirWalkAccumulator()
+                                if (control.cancelled.get()) return@withPermit acc
                                 val subName = subDir.name
                                 val childIsDl = isRootDl || subName.equals("Download", ignoreCase = true)
                                 val childIsCache = subName.equals(".cache", ignoreCase = true) || subName.equals("cache", ignoreCase = true)
                                 val childIsThumbs = subName.equals(".thumbnails", ignoreCase = true)
-                                val (subSize, subCount) = walkDirFast(
-                                    dir = subDir,
+                                val (subSize, subCount) = walkDirCooperative(
+                                    startDir = subDir,
                                     inDownloads = childIsDl,
                                     inCache = childIsCache,
                                     inThumbs = childIsThumbs,
-                                    depth = 1,
                                     largeThresholdBytes = largeThresholdBytes,
                                     oldCutoff = oldCutoff,
                                     archiveOldCutoff = archiveOldCutoff,
+                                    includeHidden = includeHidden,
+                                    excludedFolders = excludedFolders,
+                                    visitedCanonical = visitedCanonical,
+                                    intensity = intensity,
+                                    control = control,
                                     acc = acc,
+                                    onDirVisited = { dirName ->
+                                        currentFolderLabel.set(dirName)
+                                        liveDirsCount.incrementAndGet()
+                                        maybeEmitProgressive(false)
+                                    },
+                                    onFileVisited = { cat, len ->
+                                        liveFilesCount.incrementAndGet()
+                                        liveBytesAnalyzed.addAndGet(len)
+                                        when (cat) {
+                                            FileCategory.IMAGES -> liveImages.addAndGet(len)
+                                            FileCategory.VIDEOS -> liveVideos.addAndGet(len)
+                                            FileCategory.AUDIO -> liveAudio.addAndGet(len)
+                                            FileCategory.DOCUMENTS -> liveDocs.addAndGet(len)
+                                            FileCategory.ARCHIVES -> liveArchives.addAndGet(len)
+                                            else -> liveOthers.addAndGet(len)
+                                        }
+                                    },
+                                    onInaccessible = { liveInaccessibleCount.incrementAndGet() },
                                 )
-                                if (isPrimaryRoot) {
+                                if (isPrimaryRoot && !control.cancelled.get()) {
                                     acc.topFolderSizes.add(
                                         FolderSizeNode(
                                             path = subDir.absolutePath,
@@ -264,7 +450,7 @@ class StorageAnalyzerEngine(
             tasks.awaitAll()
         }
 
-        // Merge parallel accumulators
+        // Merge parallel accumulators (preserving valid partial results even if cancelled)
         var images = 0L
         var videos = 0L
         var audio = 0L
@@ -305,12 +491,13 @@ class StorageAnalyzerEngine(
             cleanableCacheFiles.addAll(acc.cleanableCacheFiles)
             thumbnails.addAll(acc.thumbnails)
             topFolderSizes.addAll(acc.topFolderSizes)
-            acc.sizeBuckets.forEach { (sz, list) ->
-                sizeBuckets.getOrPut(sz) { ArrayList() }.addAll(list)
+            if (mode == ScanMode.DEEP) {
+                acc.sizeBuckets.forEach { (sz, list) ->
+                    sizeBuckets.getOrPut(sz) { ArrayList() }.addAll(list)
+                }
             }
         }
 
-        // Also scan FileNode's own accessible cache directories
         listOfNotNull(context.cacheDir, context.externalCacheDir).forEach { cacheRoot ->
             cacheRoot.listFiles()?.forEach { f ->
                 if (f.isFile) {
@@ -349,6 +536,7 @@ class StorageAnalyzerEngine(
             hasFullStorageAccess = fileEngine.hasAllFilesAccess(),
         )
 
+        val wasCancelled = control.cancelled.get()
         val prelimFindings = AnalyzerFindings(
             largeFiles = largeFiles.sortedByDescending { it.sizeBytes },
             duplicateGroups = emptyList(),
@@ -361,47 +549,144 @@ class StorageAnalyzerEngine(
             thumbnails = thumbnails.sortedByDescending { it.sizeBytes },
             folderSizes = normalizedFolders,
             lastScannedAt = System.currentTimeMillis(),
-            isScanning = true,
+            isScanning = mode == ScanMode.DEEP && !wasCancelled,
+            isPartial = wasCancelled || inaccessibleDirs > 0,
+            scanMode = mode,
             scannedDirectories = scannedDirs,
             inaccessibleDirectories = inaccessibleDirs,
         )
 
+        if (wasCancelled || mode != ScanMode.DEEP) {
+            val endState = when {
+                wasCancelled -> ScanLifecycleState.CANCELLED
+                inaccessibleDirs > 0 -> ScanLifecycleState.PARTIALLY_COMPLETED
+                else -> ScanLifecycleState.COMPLETED
+            }
+            onProgress(
+                finalBreakdown,
+                prelimFindings,
+                StorageScanProgress(
+                    mode = mode,
+                    state = endState,
+                    phase = if (wasCancelled) ScanPhase.FILE_DISCOVERY else ScanPhase.COMPLETE,
+                    filesDiscovered = liveFilesCount.get(),
+                    foldersScanned = scannedDirs,
+                    inaccessibleFolders = inaccessibleDirs,
+                    bytesAnalyzed = liveBytesAnalyzed.get(),
+                    elapsedMs = System.currentTimeMillis() - startMs,
+                    progressFraction = if (wasCancelled) null else 1f,
+                    supportsPause = false,
+                ),
+            )
+            return@withContext finalBreakdown to prelimFindings
+        }
+
+        // Phase 4: Optional Deep Duplicate Verification
         val collidingBuckets = sizeBuckets.entries.filter { it.value.size >= 2 }
         if (collidingBuckets.isEmpty()) {
             val doneFindings = prelimFindings.copy(isScanning = false, lastScannedAt = System.currentTimeMillis())
-            onProgress(finalBreakdown, doneFindings, "Scan complete")
+            onProgress(
+                finalBreakdown,
+                doneFindings,
+                StorageScanProgress(
+                    mode = ScanMode.DEEP,
+                    state = if (inaccessibleDirs > 0) ScanLifecycleState.PARTIALLY_COMPLETED else ScanLifecycleState.COMPLETED,
+                    phase = ScanPhase.COMPLETE,
+                    filesDiscovered = liveFilesCount.get(),
+                    foldersScanned = scannedDirs,
+                    inaccessibleFolders = inaccessibleDirs,
+                    bytesAnalyzed = liveBytesAnalyzed.get(),
+                    elapsedMs = System.currentTimeMillis() - startMs,
+                    progressFraction = 1f,
+                    supportsPause = false,
+                ),
+            )
             return@withContext finalBreakdown to doneFindings
         }
 
-        // Emit Stage 1 immediately so user sees breakdown + findings right away
-        onProgress(finalBreakdown, prelimFindings, "Verifying ${collidingBuckets.size} potential duplicate size groups...")
+        onProgress(
+            finalBreakdown,
+            prelimFindings,
+            StorageScanProgress(
+                mode = ScanMode.DEEP,
+                state = ScanLifecycleState.SCANNING,
+                phase = ScanPhase.DEEP_ANALYSIS,
+                currentFolder = "Verifying ${collidingBuckets.size} candidate size groups",
+                filesDiscovered = liveFilesCount.get(),
+                foldersScanned = scannedDirs,
+                inaccessibleFolders = inaccessibleDirs,
+                bytesAnalyzed = liveBytesAnalyzed.get(),
+                elapsedMs = System.currentTimeMillis() - startMs,
+                progressFraction = 0.92f,
+                supportsPause = true,
+            ),
+        )
 
-        // Stage 2: 2-Phase Parallel Duplicate Detection
-        val duplicateGroups = detectDuplicatesTwoStage(collidingBuckets)
+        val duplicateGroups = detectDuplicatesTwoStage(collidingBuckets, control)
+        val deepCancelled = control.cancelled.get()
         val finalFindings = prelimFindings.copy(
             duplicateGroups = duplicateGroups,
             isScanning = false,
+            isPartial = deepCancelled || inaccessibleDirs > 0,
             lastScannedAt = System.currentTimeMillis(),
         )
-        onProgress(finalBreakdown, finalFindings, "Scan complete")
+        onProgress(
+            finalBreakdown,
+            finalFindings,
+            StorageScanProgress(
+                mode = ScanMode.DEEP,
+                state = when {
+                    deepCancelled -> ScanLifecycleState.CANCELLED
+                    inaccessibleDirs > 0 -> ScanLifecycleState.PARTIALLY_COMPLETED
+                    else -> ScanLifecycleState.COMPLETED
+                },
+                phase = if (deepCancelled) ScanPhase.DEEP_ANALYSIS else ScanPhase.COMPLETE,
+                filesDiscovered = liveFilesCount.get(),
+                foldersScanned = scannedDirs,
+                inaccessibleFolders = inaccessibleDirs,
+                bytesAnalyzed = liveBytesAnalyzed.get(),
+                elapsedMs = System.currentTimeMillis() - startMs,
+                progressFraction = if (deepCancelled) null else 1f,
+                supportsPause = false,
+            ),
+        )
         finalBreakdown to finalFindings
+    }
+
+    suspend fun runFastUnifiedAnalysis(
+        roots: List<String>,
+        largeThresholdBytes: Long = 50L * 1024L * 1024L,
+        oldAgeDays: Int = 180,
+        onProgress: suspend (breakdown: StorageBreakdown, findings: AnalyzerFindings, phaseLabel: String) -> Unit,
+    ): Pair<StorageBreakdown, AnalyzerFindings> {
+        return runUnifiedAnalysis(
+            roots = roots,
+            mode = ScanMode.DEEP,
+            largeThresholdBytes = largeThresholdBytes,
+            oldAgeDays = oldAgeDays,
+        ) { breakdown, findings, progress ->
+            onProgress(breakdown, findings, progress.phase.label)
+        }
     }
 
     private suspend fun detectDuplicatesTwoStage(
         collidingBuckets: List<Map.Entry<Long, ArrayList<CandidateFileRef>>>,
+        control: ScanControl,
     ): List<DuplicateGroup> = coroutineScope {
         val partialSem = Semaphore(6)
         val fullHashSem = Semaphore(4)
 
-        // Phase 2a: Partial 24KB fingerprint (or full hash for <= 32KB)
         val candidatesAfterPartial = collidingBuckets.map { (size, candidates) ->
             async(Dispatchers.IO) {
+                if (control.cancelled.get()) return@async Triple(size, false, emptyList<Map.Entry<String, ArrayList<CandidateFileRef>>>())
+                runCatching { control.awaitIfPaused() }.onFailure { return@async Triple(size, false, emptyList<Map.Entry<String, ArrayList<CandidateFileRef>>>()) }
                 val byPartial = HashMap<String, ArrayList<CandidateFileRef>>()
                 val hashedPairs = candidates.map { ref ->
                     async(Dispatchers.IO) {
                         partialSem.withPermit {
+                            if (control.cancelled.get()) return@withPermit ref to null
                             val fp = if (size <= 32L * 1024L) {
-                                fullSha256(ref.file)
+                                fullSha256(ref.file, control)
                             } else {
                                 partialFingerprint(ref.file, size)
                             }
@@ -419,10 +704,11 @@ class StorageAnalyzerEngine(
             }
         }.awaitAll()
 
-        // Phase 2b: Full SHA-256 verification ONLY when partial fingerprints collide (for files > 32KB)
         val groupTasks = candidatesAfterPartial.flatMap { (size, alreadyFullHashed, partialCollisionEntries) ->
             partialCollisionEntries.map { (partialHash, list) ->
                 async(Dispatchers.IO) {
+                    if (control.cancelled.get()) return@async emptyList()
+                    runCatching { control.awaitIfPaused() }.onFailure { return@async emptyList() }
                     if (alreadyFullHashed) {
                         listOf(
                             DuplicateGroup(
@@ -438,7 +724,8 @@ class StorageAnalyzerEngine(
                         val fullPairs = list.map { ref ->
                             async(Dispatchers.IO) {
                                 fullHashSem.withPermit {
-                                    ref to fullSha256(ref.file)
+                                    if (control.cancelled.get()) return@withPermit ref to null
+                                    ref to fullSha256(ref.file, control)
                                 }
                             }
                         }.awaitAll()
@@ -462,6 +749,153 @@ class StorageAnalyzerEngine(
         groupTasks.awaitAll()
             .flatten()
             .sortedByDescending { it.reclaimableBytes }
+    }
+
+    private data class DirWalkFrame(
+        val dir: File,
+        val depth: Int,
+        val inDownloads: Boolean,
+        val inCache: Boolean,
+        val inThumbs: Boolean,
+    )
+
+    private suspend fun walkDirCooperative(
+        startDir: File,
+        inDownloads: Boolean,
+        inCache: Boolean,
+        inThumbs: Boolean,
+        largeThresholdBytes: Long,
+        oldCutoff: Long,
+        archiveOldCutoff: Long,
+        includeHidden: Boolean,
+        excludedFolders: Set<String>,
+        visitedCanonical: MutableSet<String>,
+        intensity: ScanIntensity,
+        control: ScanControl,
+        acc: DirWalkAccumulator,
+        onDirVisited: suspend (String) -> Unit,
+        onFileVisited: (FileCategory, Long) -> Unit,
+        onInaccessible: () -> Unit,
+    ): Pair<Long, Int> {
+        var totalSize = 0L
+        var totalCount = 0
+        val stack = ArrayDeque<DirWalkFrame>()
+        stack.addLast(DirWalkFrame(startDir, 1, inDownloads, inCache, inThumbs))
+        var dirsSinceYield = 0
+
+        while (stack.isNotEmpty()) {
+            if (control.cancelled.get()) break
+            runCatching { control.awaitIfPaused() }.onFailure { break }
+
+            val frame = stack.removeLast()
+            val dir = frame.dir
+            if (frame.depth > 8 || !dir.exists()) continue
+
+            val canon = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+            if (!visitedCanonical.add(canon)) continue
+
+            val children = dir.listFiles()
+            if (children == null) {
+                acc.inaccessibleDirs++
+                onInaccessible()
+                continue
+            }
+            acc.scannedDirs++
+            dirsSinceYield++
+
+            if (children.isEmpty() && frame.depth > 0 && !dir.name.startsWith(".")) {
+                acc.emptyFolders.add(
+                    fastFileNodeItem(
+                        file = dir,
+                        name = dir.name,
+                        len = 0L,
+                        mtime = dir.lastModified(),
+                        ext = "",
+                        cat = FileCategory.ALL,
+                        isDir = true,
+                    )
+                )
+            } else {
+                for (child in children) {
+                    if (control.cancelled.get()) break
+                    if (child.isDirectory) {
+                        if (isRestrictedAndroidSubdir(child)) continue
+                        if (excludedFolders.any { child.absolutePath.startsWith(it) }) continue
+                        if (!includeHidden && child.name.startsWith(".")) continue
+                        val childName = child.name
+                        stack.addLast(
+                            DirWalkFrame(
+                                dir = child,
+                                depth = frame.depth + 1,
+                                inDownloads = frame.inDownloads || childName.equals("Download", ignoreCase = true),
+                                inCache = frame.inCache || childName.equals(".cache", ignoreCase = true) || childName.equals("cache", ignoreCase = true),
+                                inThumbs = frame.inThumbs || childName.equals(".thumbnails", ignoreCase = true),
+                            )
+                        )
+                    } else if (includeHidden || !child.name.startsWith(".")) {
+                        val ext = child.name.substringAfterLast('.', "").lowercase(Locale.US)
+                        val cat = StorageAndFileEngine.categorizeExtension(ext, false)
+                        val len = processFileFast(
+                            file = child,
+                            inDownloads = frame.inDownloads,
+                            inCache = frame.inCache,
+                            inThumbs = frame.inThumbs,
+                            largeThresholdBytes = largeThresholdBytes,
+                            oldCutoff = oldCutoff,
+                            archiveOldCutoff = archiveOldCutoff,
+                            acc = acc,
+                        )
+                        totalSize += len
+                        totalCount++
+                        onFileVisited(cat, len)
+                    }
+                }
+            }
+
+            onDirVisited(dir.name.ifEmpty { dir.absolutePath })
+            if (dirsSinceYield >= intensity.yieldEveryDirs) {
+                dirsSinceYield = 0
+                yield()
+            }
+        }
+        return totalSize to totalCount
+    }
+
+    private fun queryMediaStoreCategorySizes(): Map<FileCategory, Long> {
+        val result = HashMap<FileCategory, Long>()
+        runCatching {
+            val uri = android.provider.MediaStore.Files.getContentUri("external")
+            val projection = arrayOf(
+                android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE,
+                android.provider.MediaStore.Files.FileColumns.SIZE,
+                android.provider.MediaStore.Files.FileColumns.MIME_TYPE,
+            )
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                val typeCol = cursor.getColumnIndex(android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE)
+                val sizeCol = cursor.getColumnIndex(android.provider.MediaStore.Files.FileColumns.SIZE)
+                val mimeCol = cursor.getColumnIndex(android.provider.MediaStore.Files.FileColumns.MIME_TYPE)
+                while (cursor.moveToNext()) {
+                    val sz = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    if (sz <= 0L) continue
+                    val mediaType = if (typeCol >= 0) cursor.getInt(typeCol) else 0
+                    val mime = if (mimeCol >= 0) cursor.getString(mimeCol).orEmpty() else ""
+                    val cat = when (mediaType) {
+                        android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE -> FileCategory.IMAGES
+                        android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> FileCategory.VIDEOS
+                        android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO -> FileCategory.AUDIO
+                        else -> when {
+                            mime.contains("zip") || mime.contains("archive") || mime.contains("compressed") -> FileCategory.ARCHIVES
+                            mime.startsWith("text/") || mime.contains("pdf") || mime.contains("document") -> FileCategory.DOCUMENTS
+                            else -> FileCategory.ALL
+                        }
+                    }
+                    if (cat != FileCategory.ALL) {
+                        result[cat] = (result[cat] ?: 0L) + sz
+                    }
+                }
+            }
+        }
+        return result
     }
 
     private fun walkDirFast(
@@ -823,13 +1257,14 @@ class StorageAnalyzerEngine(
         }.getOrNull()
     }
 
-    private fun fullSha256(file: File): String? {
+    private fun fullSha256(file: File, control: ScanControl? = null): String? {
         return runCatching {
             val md = MessageDigest.getInstance("SHA-256")
             val buf = ByteArray(128 * 1024)
             FileInputStream(file).use { input ->
                 var read: Int
                 while (input.read(buf).also { read = it } != -1) {
+                    if (control?.cancelled?.get() == true) return null
                     md.update(buf, 0, read)
                 }
             }

@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.graphics.drawable.Drawable
+import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -14,6 +17,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,9 +33,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AddLink
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Sync
@@ -57,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,12 +74,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.InstalledAppInfo
 import com.example.data.model.OperationStatus
 import com.example.ui.FileNodeViewModel
+import com.example.ui.components.ContextAwareFabMenu
 import com.example.ui.components.DottedStorageRing
+import com.example.ui.components.FabMenuAction
 import com.example.ui.components.FileNodeAnimatedChip
 import com.example.ui.components.FileNodeEmptyState
 import com.example.ui.components.LiveSignalDot
 import com.example.ui.components.NineDotLoadingIndicator
+import com.example.ui.components.PickerFilterSpec
+import com.example.ui.components.PickerSelectionMode
 import com.example.ui.components.SectionHeaderLabel
+import com.example.ui.components.ToolPickerConfig
+import com.example.ui.components.UniversalFilePickerSheet
 import com.example.ui.components.pressScale
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFileNodePalette
@@ -288,9 +302,20 @@ fun NetworkShareScreen(
     val palette = LocalFileNodePalette.current
     val motion = LocalMotionConfig.current
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
     val shareStatus by viewModel.shareStatus.collectAsStateWithLifecycle()
     val volumes by viewModel.storageVolumes.collectAsStateWithLifecycle()
     var dirToShare by remember { mutableStateOf(viewModel.defaultAccessibleRoot()) }
+    var fabExpanded by remember { mutableStateOf(false) }
+    var showSendPicker by remember { mutableStateOf(false) }
+    var showAddConnectionDialog by remember { mutableStateOf(false) }
+    var connectionName by remember { mutableStateOf("") }
+    var connectionUrl by remember { mutableStateOf("http://192.168.1.") }
+    var savedConnections by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+
+    BackHandler(enabled = fabExpanded) {
+        fabExpanded = false
+    }
 
     val quickFolders = remember(volumes) {
         com.example.ui.components.buildAvailableDeviceFolders(viewModel)
@@ -312,11 +337,14 @@ fun NetworkShareScreen(
         label = "netShareBtnFg",
     )
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .fileNodeSharedBounds("tool_container_network_share", cornerRadius = 0.dp)
             .background(palette.primaryBg),
+    ) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
     ) {
         SimpleToolTopBar("Network & Wireless Share", onBack, sharedKey = "network_share")
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -398,6 +426,39 @@ fun NetworkShareScreen(
                     }
                 }
             }
+            if (savedConnections.isNotEmpty()) {
+                item {
+                    SectionHeaderLabel("Saved Connections (${savedConnections.size})")
+                }
+                items(savedConnections) { (peerName, peerUrl) ->
+                    Surface(
+                        color = palette.cardBg,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(peerUrl)))
+                                }.onFailure {
+                                    viewModel.showMessage("Unable to open $peerUrl")
+                                }
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.Wifi, null, tint = palette.primaryText, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(peerName, style = MaterialTheme.typography.titleSmall, color = palette.primaryText)
+                                Text(peerUrl, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                            }
+                            Icon(Icons.Outlined.OpenInNew, "Open", tint = palette.accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
             item {
                 SectionHeaderLabel("Transfer Activity (${shareStatus.servedFilesCount} served)")
             }
@@ -411,6 +472,120 @@ fun NetworkShareScreen(
                 )
             }
         }
+    }
+
+    val networkFabActions = remember(shareStatus.isRunning, dirToShare) {
+        listOf(
+            FabMenuAction(
+                id = "network_send_files",
+                label = "Send Files",
+                icon = Icons.Outlined.FileUpload,
+                testTag = "network_fab_send",
+                onClick = { showSendPicker = true },
+            ),
+            FabMenuAction(
+                id = "network_receive_files",
+                label = "Receive Files",
+                icon = Icons.Outlined.Download,
+                testTag = "network_fab_receive",
+                onClick = {
+                    if (!shareStatus.isRunning) {
+                        viewModel.toggleNetworkShare(dirToShare)
+                    } else {
+                        viewModel.showMessage("Upload files to ${shareStatus.url}")
+                    }
+                },
+            ),
+            FabMenuAction(
+                id = "network_add_connection",
+                label = "Add Connection",
+                icon = Icons.Outlined.AddLink,
+                testTag = "network_fab_add_connection",
+                onClick = {
+                    connectionName = ""
+                    connectionUrl = "http://192.168.1."
+                    showAddConnectionDialog = true
+                },
+            ),
+        )
+    }
+
+    ContextAwareFabMenu(
+        actions = networkFabActions,
+        expanded = fabExpanded,
+        onExpandedChange = { fabExpanded = it },
+        fabTestTag = "network_fab_button",
+        fabContentDescription = "Network Share Actions",
+    )
+    }
+
+    if (showSendPicker) {
+        UniversalFilePickerSheet(
+            viewModel = viewModel,
+            config = ToolPickerConfig(
+                toolId = "network_send",
+                title = "Select Folder or Files to Send",
+                selectionMode = PickerSelectionMode.MIXED_FILES_AND_FOLDERS,
+                filterSpec = PickerFilterSpec(allowFiles = true, allowFolders = true),
+                confirmButtonVerb = "Share over Wi-Fi",
+                emptySelectionHint = "Select a folder or file to share",
+            ),
+            initialDirectory = dirToShare,
+            onDismiss = { showSendPicker = false },
+            onConfirmSelection = { chosen ->
+                showSendPicker = false
+                chosen.firstOrNull()?.let { picked ->
+                    val f = java.io.File(picked)
+                    val targetDir = if (f.isDirectory) f.absolutePath else (f.parent ?: dirToShare)
+                    dirToShare = targetDir
+                    if (!shareStatus.isRunning) {
+                        viewModel.toggleNetworkShare(targetDir)
+                    } else {
+                        viewModel.toggleNetworkShare(targetDir)
+                        viewModel.toggleNetworkShare(targetDir)
+                    }
+                }
+            },
+        )
+    }
+
+    if (showAddConnectionDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddConnectionDialog = false },
+            title = { Text("Add Connection") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = connectionName,
+                        onValueChange = { connectionName = it },
+                        label = { Text("Device / Share Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = connectionUrl,
+                        onValueChange = { connectionUrl = it },
+                        label = { Text("LAN URL (e.g. http://192.168.1.42:8088)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = connectionUrl.isNotBlank(),
+                    onClick = {
+                        val label = connectionName.trim().ifEmpty { connectionUrl.trim() }
+                        savedConnections = savedConnections + (label to connectionUrl.trim())
+                        showAddConnectionDialog = false
+                        viewModel.showMessage("Added connection '$label'")
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddConnectionDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

@@ -60,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -172,6 +173,18 @@ fun DotMatrixPattern(
         }
     }
 
+    val precomputedDots = remember(columns, rows) {
+        Array(rows * columns) { idx ->
+            val r = idx / columns
+            val c = idx % columns
+            val distRatio = ((c.toFloat() / columns) + (r.toFloat() / rows)) / 2f
+            val waveThreshold = distRatio * 0.65f
+            val baseAlpha = (0.55f - distRatio * 0.4f).coerceIn(0.10f, 0.65f)
+            val radiusScale = 1f - distRatio * 0.35f
+            floatArrayOf(waveThreshold, baseAlpha, radiusScale)
+        }
+    }
+
     Canvas(
         modifier = modifier.pointerInput(motion.allowDotGridMotion) {
             if (!motion.allowDotGridMotion) return@pointerInput
@@ -186,26 +199,29 @@ fun DotMatrixPattern(
         val diagMax = kotlin.math.hypot(size.width, size.height).coerceAtLeast(1f)
         val wProg = waveProgress.value
         val rProg = rippleProgress.value
+        val hasRipple = rippleOrigin != Offset.Unspecified && rProg < 1f
 
         for (r in 0 until rows) {
+            val cy = stepY * (r + 0.5f)
             for (c in 0 until columns) {
-                val center = Offset(stepX * (c + 0.5f), stepY * (r + 0.5f))
-                val distRatio = ((c.toFloat() / columns) + (r.toFloat() / rows)) / 2f
-                val waveThreshold = distRatio * 0.65f
-                val waveAlpha = ((wProg - waveThreshold) / 0.35f).coerceIn(0f, 1f)
+                val meta = precomputedDots[r * columns + c]
+                val waveThreshold = meta[0]
+                val baseAlpha = meta[1]
+                val radiusScale = meta[2]
+                val cx = stepX * (c + 0.5f)
+                val waveAlpha = if (wProg >= 1f) 1f else ((wProg - waveThreshold) / 0.35f).coerceIn(0f, 1f)
 
                 var rippleBoost = 0f
-                if (rippleOrigin != Offset.Unspecified && rProg < 1f) {
-                    val dist = kotlin.math.hypot(center.x - rippleOrigin.x, center.y - rippleOrigin.y) / diagMax
+                if (hasRipple) {
+                    val dist = kotlin.math.hypot(cx - rippleOrigin.x, cy - rippleOrigin.y) / diagMax
                     val ringDelta = kotlin.math.abs(dist - rProg * 0.95f)
                     if (ringDelta < 0.24f) {
                         rippleBoost = ((1f - ringDelta / 0.24f) * (1f - rProg)).coerceIn(0f, 1f)
                     }
                 }
 
-                val baseAlpha = (0.55f - distRatio * 0.4f).coerceIn(0.10f, 0.65f)
                 val finalAlpha = (baseAlpha * waveAlpha + rippleBoost * 0.42f).coerceIn(0.05f, 0.95f)
-                val radius = maxR * (1f - distRatio * 0.35f) * (0.6f + 0.4f * waveAlpha) * (1f + rippleBoost * 0.45f)
+                val radius = maxR * radiusScale * (0.6f + 0.4f * waveAlpha) * (1f + rippleBoost * 0.45f)
                 val color = if (rippleBoost > 0.35f) {
                     androidx.compose.ui.graphics.lerp(dotColor, palette.accent, rippleBoost * 0.45f)
                 } else {
@@ -214,7 +230,7 @@ fun DotMatrixPattern(
                 drawCircle(
                     color = color.copy(alpha = finalAlpha),
                     radius = radius,
-                    center = center,
+                    center = Offset(cx, cy),
                 )
             }
         }
@@ -248,6 +264,21 @@ fun DottedStorageRing(
         label = "storageRingFraction",
     )
 
+    val outerVectors = remember {
+        Array(28) { i ->
+            val angle = (-PI / 2.0) + (2.0 * PI * i / 28)
+            floatArrayOf(cos(angle).toFloat(), sin(angle).toFloat())
+        }
+    }
+    val innerVectors = remember {
+        Array(24) { i ->
+            val angle = (-PI / 2.0) + (2.0 * PI * i / 24)
+            floatArrayOf(cos(angle).toFloat(), sin(angle).toFloat())
+        }
+    }
+    val innerUsedColor = remember(usedColor) { usedColor.copy(alpha = 0.9f) }
+    val innerFreeColor = remember(freeColor) { freeColor.copy(alpha = 0.65f) }
+
     Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val outerCount = 28
@@ -262,23 +293,19 @@ fun DottedStorageRing(
             val usedInner = (innerCount * animatedFraction).roundToInt()
 
             for (i in 0 until outerCount) {
-                val angle = (-PI / 2.0) + (2.0 * PI * i / outerCount)
-                val x = cx + (outerR * cos(angle)).toFloat()
-                val y = cy + (outerR * sin(angle)).toFloat()
+                val vec = outerVectors[i]
                 drawCircle(
                     color = if (i < usedOuter) usedColor else freeColor,
                     radius = dotR,
-                    center = Offset(x, y),
+                    center = Offset(cx + outerR * vec[0], cy + outerR * vec[1]),
                 )
             }
             for (i in 0 until innerCount) {
-                val angle = (-PI / 2.0) + (2.0 * PI * i / innerCount)
-                val x = cx + (innerR * cos(angle)).toFloat()
-                val y = cy + (innerR * sin(angle)).toFloat()
+                val vec = innerVectors[i]
                 drawCircle(
-                    color = if (i < usedInner) usedColor.copy(alpha = 0.9f) else freeColor.copy(alpha = 0.65f),
+                    color = if (i < usedInner) innerUsedColor else innerFreeColor,
                     radius = dotR * 0.88f,
-                    center = Offset(x, y),
+                    center = Offset(cx + innerR * vec[0], cy + innerR * vec[1]),
                 )
             }
         }
@@ -434,28 +461,28 @@ fun FileNodeBottomNavigationBar(
                 .height(58.dp),
         ) {
             val slotWidth = maxWidth / tabs.size
-            val selectedIdx = tabs.indexOf(selectedTab).coerceAtLeast(0)
-            val targetOffset = slotWidth * selectedIdx
-            val pillOffset by animateDpAsState(
-                targetValue = targetOffset,
+            val selectedIdx = tabs.indexOf(selectedTab).coerceAtLeast(0).toFloat()
+            val animatedIndex by animateFloatAsState(
+                targetValue = selectedIdx,
                 animationSpec = if (effectiveReduced) snap() else motion.precisionSpring(lowBounce = true),
-                label = "navCapsuleOffset",
+                label = "navCapsuleIndex",
             )
-            // Dynamic horizontal stretch during capsule flight, contracting smoothly on arrival
-            val deltaDp = kotlin.math.abs((targetOffset - pillOffset).value)
-            val stretchExtra = if (effectiveReduced) 0.dp else (deltaDp * 0.24f).dp.coerceAtMost(slotWidth * 0.35f)
-            val movingLeft = targetOffset < pillOffset
-            val renderOffset = if (movingLeft) pillOffset - stretchExtra * 0.5f else pillOffset
+            // Dynamic horizontal stretch during capsule flight via GPU graphicsLayer (zero layout passes)
+            val velocityDelta = kotlin.math.abs(selectedIdx - animatedIndex).coerceIn(0f, 1.5f)
+            val stretchFactor = if (effectiveReduced) 1f else 1f + (velocityDelta * 0.16f)
 
             // Single morphing capsule indicator
             Box(
                 modifier = Modifier
-                    .offset(x = renderOffset)
-                    .width(slotWidth + stretchExtra)
+                    .width(slotWidth)
                     .fillMaxHeight()
                     .padding(horizontal = 4.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(palette.navSelectedPillBg)
+                    .graphicsLayer {
+                        translationX = animatedIndex * slotWidth.toPx()
+                        scaleX = stretchFactor
+                        transformOrigin = TransformOrigin.Center
+                    }
+                    .background(palette.navSelectedPillBg, RoundedCornerShape(28.dp))
             )
 
             Row(modifier = Modifier.fillMaxSize()) {

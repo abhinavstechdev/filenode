@@ -15,6 +15,7 @@
 
     <!-- Biometric unlock for Private Vault -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Local Wi-Fi / LAN file sharing utility -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -52,6 +53,110 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".widgets.WidgetConfigActivity"
+            android:exported="true"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".widgets.StorageRingWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_name_storage_ring">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_storage_ring" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.QuickLaunchWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_name_quick_launch">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_quick_launch" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.QuickActionsWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_name_quick_actions">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_quick_actions" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.RecentFilesWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_name_recent_files">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_recent_files" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.PinnedFoldersWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_name_pinned_folders">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_pinned_folders" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.SmartCleanupWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_name_smart_cleanup">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_smart_cleanup" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.OperationMonitorWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_name_operation_monitor">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_operation_monitor" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.WidgetActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.filenode.WIDGET_REFRESH" />
+                <action android:name="com.example.filenode.WIDGET_TOGGLE_PAUSE" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"

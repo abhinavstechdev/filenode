@@ -39,6 +39,7 @@ data class MotionConfig(
     val speedScale: Float = 1.0f,
     val followSystemMotion: Boolean = true,
     val systemAnimatorScale: Float = 1.0f,
+    val autoThrottled: Boolean = false,
 ) {
     val systemAnimatorOff: Boolean
         get() = followSystemMotion && systemAnimatorScale <= 0.01f
@@ -47,16 +48,16 @@ data class MotionConfig(
         get() = isReducedMotionPref || preset == MotionPreset.REDUCED || systemAnimatorOff
 
     val allowStagger: Boolean
-        get() = !effectivelyReduced && (preset == MotionPreset.FULL || preset == MotionPreset.BALANCED)
+        get() = !effectivelyReduced && !autoThrottled && (preset == MotionPreset.FULL || preset == MotionPreset.BALANCED)
 
     val allowSharedElements: Boolean
-        get() = !effectivelyReduced && sharedElementsEnabled && preset != MotionPreset.MINIMAL
+        get() = !effectivelyReduced && !autoThrottled && sharedElementsEnabled && preset != MotionPreset.MINIMAL
 
     val allowClockAnimation: Boolean
         get() = !effectivelyReduced && animatedClockEnabled && preset != MotionPreset.MINIMAL
 
     val allowDotGridMotion: Boolean
-        get() = !effectivelyReduced && decorativeDotsEnabled && (preset == MotionPreset.FULL || preset == MotionPreset.BALANCED)
+        get() = !effectivelyReduced && !autoThrottled && decorativeDotsEnabled && (preset == MotionPreset.FULL || preset == MotionPreset.BALANCED)
 
     val allowChartAnimation: Boolean
         get() = !effectivelyReduced && animatedChartsEnabled
@@ -81,7 +82,7 @@ data class MotionConfig(
             .coerceIn(40, 1200)
     }
 
-    fun staggerDelayMs(index: Int, maxItems: Int = 8, stepMs: Int = 36): Long {
+    fun staggerDelayMs(index: Int, maxItems: Int = 6, stepMs: Int = 22): Long {
         if (!allowStagger) return 0L
         val capped = index.coerceIn(0, maxItems)
         return duration(capped * stepMs).toLong()
@@ -90,27 +91,27 @@ data class MotionConfig(
     fun <T> precisionSpring(lowBounce: Boolean = false): FiniteAnimationSpec<T> {
         if (effectivelyReduced) return snap()
         val stiffnessBase = when (preset) {
-            MotionPreset.FULL -> 380f
-            MotionPreset.BALANCED -> 460f
-            MotionPreset.MINIMAL -> 760f
+            MotionPreset.FULL -> 440f
+            MotionPreset.BALANCED -> 540f
+            MotionPreset.MINIMAL -> 820f
             MotionPreset.REDUCED -> 1000f
         }
-        val adjustedStiffness = (stiffnessBase / speedScale.coerceIn(0.6f, 1.4f)).coerceIn(240f, 1200f)
-        val damping = if (lowBounce && preset == MotionPreset.FULL) 0.84f else Spring.DampingRatioNoBouncy
+        val adjustedStiffness = (stiffnessBase / speedScale.coerceIn(0.6f, 1.4f)).coerceIn(260f, 1200f)
+        val damping = if (lowBounce && preset == MotionPreset.FULL) 0.86f else Spring.DampingRatioNoBouncy
         return spring(dampingRatio = damping, stiffness = adjustedStiffness)
     }
 
     fun <T> containerSpring(): FiniteAnimationSpec<T> {
         if (effectivelyReduced) return snap()
         val base = when (preset) {
-            MotionPreset.FULL -> 320f
-            MotionPreset.BALANCED -> 390f
-            MotionPreset.MINIMAL -> 720f
+            MotionPreset.FULL -> 380f
+            MotionPreset.BALANCED -> 460f
+            MotionPreset.MINIMAL -> 780f
             MotionPreset.REDUCED -> 1000f
         }
         return spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = (base / speedScale.coerceIn(0.6f, 1.4f)).coerceIn(220f, 1000f),
+            stiffness = (base / speedScale.coerceIn(0.6f, 1.4f)).coerceIn(240f, 1100f),
         )
     }
 
@@ -135,7 +136,11 @@ fun Modifier.fileNodeSharedBounds(
     val motion = LocalMotionConfig.current
     val sharedScope = LocalSharedTransitionScope.current
     val animScope = LocalAnimatedVisibilityScope.current
-    if (!motion.allowSharedElements || sharedScope == null || animScope == null) {
+    // Full-screen destination containers (cornerRadius == 0.dp) skip LookaheadScope bounds
+    // in BALANCED mode to prevent double-layout passes across large LazyColumns.
+    val enableForTarget = motion.allowSharedElements &&
+        (cornerRadius > 0.dp || motion.preset == MotionPreset.FULL)
+    if (!enableForTarget || sharedScope == null || animScope == null) {
         this
     } else {
         with(sharedScope) {

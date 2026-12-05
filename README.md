@@ -54,6 +54,24 @@ FileNode combines industrial dot-matrix aesthetics and precision mechanical moti
   - **Metadata Strip**: Remove EXIF/metadata from images.
   - **Smart Auto Rules**, **File Timeline**, **App & APK Manager**, and **Local Terminal Utility**.
 
+### Android Home Screen Widgets
+FileNode includes **7 native, customizable Android Home Screen Widgets** designed with the Nothing OS + Swiss Minimalism + Bento aesthetic (`Light`, `Dark`, `AMOLED`, and `Glass` themes):
+
+| Widget | Default Size | Supported Sizes | Capabilities |
+| :--- | :---: | :---: | :--- |
+| **Storage Ring** | `2×2` | `1×1 · 2×2 · 4×2` | Single/double dotted circular storage gauge, dot-matrix percentage, free/total capacity, manual refresh, and Storage Analyzer deep link |
+| **Quick Launch** | `4×2` | `2×2 · 4×1 · 4×2 · 4×4` | 4 configurable Bento shortcuts to Files, Archive, Hidden Explorer, Vault, Analyzer, Tools, Search, Cleanup, and more |
+| **Quick Actions** | `4×2` | `2×2 · 4×1 · 4×2 · 4×4` | Direct home-screen triggers for Create Folder, Create File, Compress, Search, Extract, Import, Batch Rename, Checksum, and Network Share |
+| **Recent Files** | `2×3` | `2×2 · 2×3 · 4×2 · 4×3 · 4×4` | Configurable recent opened/modified/downloads/archives list with category filters, privacy masking, and direct viewer opening |
+| **Pinned Folders** | `2×3` | `2×2 · 2×3 · 4×2 · 4×4` | Direct folder shortcuts synced with FileNode bookmarks or per-widget custom collections with item counts |
+| **Smart Cleanup** | `4×3` | `2×2 · 4×2 · 4×3 · 4×4` | Reclaimable space summary, dotted category bar, scan timestamp, Scan Now, and safe Review & Clean deep link |
+| **Operation Monitor** | `4×2` | `2×2 · 4×2 · 4×3 · 4×4` | Live dotted progress ring for active transfers/archives/scans with Pause/Resume and Queue controls |
+
+<img src="docs/screenshots/widget_config.png" alt="FileNode Widget Configuration & Live Preview" width="230" />
+
+- **Adding & Configuring Widgets**: Open **Settings → Home Screen Widgets** inside FileNode to preview all 7 widgets, pin them to your home screen (on supported launchers), or long-press your Android home screen → **Widgets** → **FileNode**. Every widget instance maintains its own theme, accent, opacity, corner rounding, typography, and content settings.
+- **Privacy & Battery Efficiency**: Widgets never expose Private Vault filenames, thumbnails, or concealed security settings, exclude hidden files by default, and support global filename/size masking and auth-on-open. Updates are event-driven and throttled to avoid background scanning or launcher lag.
+
 ---
 
 ## Tech Stack
@@ -130,3 +148,5 @@ Declared permissions in `AndroidManifest.xml`:
    - `UniversalSelectionSystemTest` — Picker cross-folder selection, validation, and vault restriction
    - `MotionSystemTest` — Motion presets, reduced motion rules, clock, and launch overlay
    - `AppWideMotionAuditTest` — End-to-end motion integration, decoy visual parity, and tool state retention
+   - `ContextAwareFabTest` — Context-aware FAB visibility and actions across Home, Files, Vault, Archive, Hidden Explorer, and Network Share
+   - `WidgetSystemTest` — Per-widget configuration persistence, Light/Dark/AMOLED palette resolution, privacy masking, and adaptive `RemoteViews` rendering

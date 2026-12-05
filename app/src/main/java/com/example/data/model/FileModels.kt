@@ -127,6 +127,54 @@ enum class RiskLevel(val label: String) {
     HIGH("Caution"),
 }
 
+enum class ScanMode(val label: String, val subtitle: String) {
+    QUICK("Quick", "Instant storage & media overview"),
+    STANDARD("Standard", "Full accessible folder & file breakdown"),
+    DEEP("Deep", "Includes SHA-256 duplicate verification"),
+}
+
+enum class ScanIntensity(val label: String, val concurrency: Int, val yieldEveryDirs: Int) {
+    BATTERY_SAVER("Battery Saver", 2, 12),
+    BALANCED("Balanced", 4, 24),
+    HIGH_PERFORMANCE("High Performance", 6, 48),
+}
+
+enum class ScanLifecycleState(val label: String) {
+    IDLE("Idle"),
+    SCANNING("Scanning"),
+    PAUSED("Paused"),
+    CANCELLING("Cancelling scan..."),
+    CANCELLED("Cancelled"),
+    COMPLETED("Completed"),
+    PARTIALLY_COMPLETED("Partially Completed"),
+    FAILED("Failed"),
+}
+
+enum class ScanPhase(val label: String) {
+    STORAGE_DISCOVERY("Phase 1 · Storage Discovery"),
+    FILE_DISCOVERY("Phase 2 · File Discovery"),
+    CATEGORIZATION("Phase 3 · Categorization & Analysis"),
+    DEEP_ANALYSIS("Optional · Deep Duplicate Verification"),
+    COMPLETE("Complete"),
+}
+
+data class StorageScanProgress(
+    val mode: ScanMode = ScanMode.QUICK,
+    val state: ScanLifecycleState = ScanLifecycleState.IDLE,
+    val phase: ScanPhase = ScanPhase.STORAGE_DISCOVERY,
+    val currentFolder: String = "",
+    val filesDiscovered: Int = 0,
+    val foldersScanned: Int = 0,
+    val inaccessibleFolders: Int = 0,
+    val bytesAnalyzed: Long = 0L,
+    val elapsedMs: Long = 0L,
+    val progressFraction: Float? = null, // null when indeterminate
+    val estimatedRemainingMs: Long? = null,
+    val supportsPause: Boolean = true,
+    val isMinimized: Boolean = false,
+    val errorMessage: String? = null,
+)
+
 data class AnalyzerFindings(
     val largeFiles: List<FileNodeItem> = emptyList(),
     val duplicateGroups: List<DuplicateGroup> = emptyList(),
@@ -140,6 +188,8 @@ data class AnalyzerFindings(
     val folderSizes: List<FolderSizeNode> = emptyList(),
     val lastScannedAt: Long = 0L,
     val isScanning: Boolean = false,
+    val isPartial: Boolean = false,
+    val scanMode: ScanMode = ScanMode.QUICK,
     val scannedDirectories: Int = 0,
     val inaccessibleDirectories: Int = 0,
 )

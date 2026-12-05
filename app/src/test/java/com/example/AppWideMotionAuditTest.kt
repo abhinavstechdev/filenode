@@ -147,12 +147,8 @@ class AppWideMotionAuditTest {
                         onOpenSettings = {},
                         onOpenOperations = {},
                         onOpenRecycleBin = {},
-                        onOpenNetworkShare = {},
                         onOpenFileViewer = {},
                         onNavigateToFolder = {},
-                        onRequestCreateFolder = {},
-                        onRequestCreateFile = {},
-                        onRequestImportFile = {},
                         onRequestAllFilesPermission = {},
                     )
                 }

@@ -1,3 +1,17 @@
 <resources>
     <string name="app_name">FileNode</string>
+    <string name="widget_name_storage_ring">FileNode Storage Ring</string>
+    <string name="widget_desc_storage_ring">Real-time storage usage with Nothing dot-matrix circular gauge</string>
+    <string name="widget_name_quick_launch">FileNode Quick Launch</string>
+    <string name="widget_desc_quick_launch">Direct Bento shortcuts to Files, Archive, Hidden Explorer, and Vault</string>
+    <string name="widget_name_quick_actions">FileNode Quick Actions</string>
+    <string name="widget_desc_quick_actions">Create folders, files, compress archives, or search from your home screen</string>
+    <string name="widget_name_recent_files">FileNode Recent Files</string>
+    <string name="widget_desc_recent_files">Quick access to recently opened, modified, or downloaded files</string>
+    <string name="widget_name_pinned_folders">FileNode Pinned Folders</string>
+    <string name="widget_desc_pinned_folders">Direct shortcuts to your bookmarked and favourite directories</string>
+    <string name="widget_name_smart_cleanup">FileNode Smart Cleanup</string>
+    <string name="widget_desc_smart_cleanup">Potential storage savings breakdown and safe cleanup review</string>
+    <string name="widget_name_operation_monitor">FileNode Operation Monitor</string>
+    <string name="widget_desc_operation_monitor">Monitor active file transfers, archives, and scans with controls</string>
 </resources>

@@ -92,7 +92,9 @@ import com.example.ui.screens.ToolsScreen
 import com.example.ui.screens.UniversalViewerScreen
 import com.example.ui.screens.VaultScreen
 import com.example.ui.screens.ViewerMode
+import com.example.ui.screens.WidgetsSettingsScreen
 import com.example.ui.screens.WorkspacesScreen
+import com.example.widgets.WidgetDeepLinkContract
 import com.example.ui.theme.FileNodeTheme
 import com.example.ui.theme.LocalAnimatedVisibilityScope
 import com.example.ui.theme.LocalFileNodePalette
@@ -134,14 +136,23 @@ object Routes {
     const val WORKSPACES = "workspaces"
     const val TERMINAL = "terminal"
     const val CHECKSUM = "checksum"
+    const val WIDGETS = "widgets"
 }
 
 class MainActivity : FragmentActivity() {
 
     private val viewModel: FileNodeViewModel by viewModels()
+    private val pendingWidgetIntent = mutableStateOf<Intent?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingWidgetIntent.value = intent
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingWidgetIntent.value = intent
         enableEdgeToEdge()
         setContent {
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
@@ -180,6 +191,8 @@ class MainActivity : FragmentActivity() {
             ) {
                 FileNodeAppShell(
                     viewModel = viewModel,
+                    widgetIntent = pendingWidgetIntent.value,
+                    onConsumeWidgetIntent = { pendingWidgetIntent.value = null },
                     onUpdateFlagSecure = { secure ->
                         if (secure) {
                             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -218,6 +231,8 @@ class MainActivity : FragmentActivity() {
 @Composable
 private fun FileNodeAppShell(
     viewModel: FileNodeViewModel,
+    widgetIntent: Intent? = null,
+    onConsumeWidgetIntent: () -> Unit = {},
     onUpdateFlagSecure: (Boolean) -> Unit,
     onOpenAllFilesSettings: () -> Unit,
 ) {
@@ -235,6 +250,8 @@ private fun FileNodeAppShell(
 
     // Pending cross-screen arguments held safely in state
     var pendingArchivePaths by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingArchiveDestFolder by remember { mutableStateOf<String?>(null) }
+    var pendingImportDestDir by remember { mutableStateOf<String?>(null) }
     var pendingRenamePaths by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingComparePaths by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingSplitMergePaths by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -242,9 +259,6 @@ private fun FileNodeAppShell(
     var pendingMetadataPaths by remember { mutableStateOf<List<String>>(emptyList()) }
     var toolsPickerRequest by remember { mutableStateOf<Pair<ToolPickerConfig, ViewerMode>?>(null) }
     var pendingDecoyFolder by remember { mutableStateOf("Root") }
-    var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var showCreateFileDialog by remember { mutableStateOf(false) }
-    var dialogNameInput by remember { mutableStateOf("") }
 
     // Legacy storage permission launcher for API < 30
     val legacyPermLauncher = rememberLauncherForActivityResult(
@@ -263,27 +277,39 @@ private fun FileNodeAppShell(
         }
     }
 
-    // SAF Import Document into workspace or active folder
-    val importFileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
+    // SAF Import Documents into the active writable directory (or chosen destination)
+    val importFilesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
             scope.launch {
-                val destDir = File(viewModel.tabs.value.getOrNull(viewModel.activeTabIndex.value)?.path ?: viewModel.defaultAccessibleRoot())
+                val targetPath = pendingImportDestDir
+                    ?: viewModel.tabs.value.getOrNull(viewModel.activeTabIndex.value)?.path
+                    ?: viewModel.defaultAccessibleRoot()
+                val destDir = File(targetPath)
+                var importedCount = 0
+                var lastError: String? = null
                 withContext(Dispatchers.IO) {
-                    runCatching {
-                        val name = resolveDisplayName(context, uri) ?: "imported_${System.currentTimeMillis()}"
-                        val outFile = File(destDir, name)
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                    uris.forEach { uri ->
+                        runCatching {
+                            val name = resolveDisplayName(context, uri) ?: "imported_${System.currentTimeMillis()}"
+                            val outFile = File(destDir, name)
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                            } ?: error("Unable to open selected file")
+                            outFile
+                        }.onSuccess {
+                            importedCount++
+                        }.onFailure {
+                            lastError = it.message
                         }
-                        outFile
-                    }.onSuccess { f ->
-                        viewModel.showMessage("Imported ${f.name}")
-                        viewModel.loadActiveTab()
-                    }.onFailure {
-                        viewModel.showMessage("Import failed: ${it.message}")
                     }
+                }
+                if (importedCount > 0) {
+                    viewModel.showMessage("Imported $importedCount file(s) to ${destDir.name.ifEmpty { destDir.absolutePath }}")
+                    viewModel.loadActiveTab()
+                } else if (lastError != null) {
+                    viewModel.showMessage("Import failed: $lastError")
                 }
             }
         }
@@ -415,14 +441,97 @@ private fun FileNodeAppShell(
         navController.navigate("${Routes.VIEWER}?path=$encoded&mode=${mode.name}")
     }
 
-    fun openArchiveScreen(browsePath: String? = null, compressPaths: List<String> = emptyList()) {
+    fun openArchiveScreen(
+        browsePath: String? = null,
+        compressPaths: List<String> = emptyList(),
+        destFolder: String? = null,
+    ) {
         pendingArchivePaths = compressPaths
+        pendingArchiveDestFolder = destFolder
         val encoded = browsePath?.let { Uri.encode(it) } ?: ""
         navController.navigate("${Routes.ARCHIVE}?browse=$encoded")
     }
 
     fun openAnalyzer(focus: String? = null) {
         navController.navigate("${Routes.ANALYZER}?focus=${focus ?: ""}")
+    }
+
+    LaunchedEffect(widgetIntent) {
+        val action = widgetIntent?.getStringExtra(WidgetDeepLinkContract.EXTRA_WIDGET_ACTION)
+        if (!action.isNullOrBlank()) {
+            val targetPath = widgetIntent.getStringExtra(WidgetDeepLinkContract.EXTRA_WIDGET_TARGET_PATH)
+            onConsumeWidgetIntent()
+            viewModel.markLaunchAnimationCompleted()
+            when (action) {
+                WidgetDeepLinkContract.ACTION_OPEN_HOME -> navigateTopTab(MainNavTab.HOME)
+                WidgetDeepLinkContract.ACTION_OPEN_FILES -> navigateTopTab(MainNavTab.FILES)
+                WidgetDeepLinkContract.ACTION_OPEN_FOLDER -> {
+                    if (!targetPath.isNullOrBlank()) viewModel.navigateToPath(targetPath)
+                    navigateTopTab(MainNavTab.FILES)
+                }
+                WidgetDeepLinkContract.ACTION_QUICK_OPEN_DOWNLOADS -> {
+                    val dl = File(android.os.Environment.getExternalStorageDirectory(), "Download")
+                    if (dl.exists()) viewModel.navigateToPath(dl.absolutePath)
+                    navigateTopTab(MainNavTab.FILES)
+                }
+                WidgetDeepLinkContract.ACTION_OPEN_ARCHIVE -> openArchiveScreen()
+                WidgetDeepLinkContract.ACTION_OPEN_HIDDEN -> navController.navigate(Routes.HIDDEN)
+                WidgetDeepLinkContract.ACTION_OPEN_VAULT -> navigateTopTab(MainNavTab.VAULT)
+                WidgetDeepLinkContract.ACTION_OPEN_ANALYZER -> openAnalyzer()
+                WidgetDeepLinkContract.ACTION_OPEN_CLEANUP -> openAnalyzer("cleanup")
+                WidgetDeepLinkContract.ACTION_OPEN_DUPLICATES -> openAnalyzer("duplicates")
+                WidgetDeepLinkContract.ACTION_OPEN_LARGE_FILES -> openAnalyzer("large_files")
+                WidgetDeepLinkContract.ACTION_QUICK_SCAN_STORAGE -> {
+                    openAnalyzer()
+                    viewModel.runStorageAnalysis()
+                }
+                WidgetDeepLinkContract.ACTION_OPEN_TOOLS -> navigateTopTab(MainNavTab.TOOLS)
+                WidgetDeepLinkContract.ACTION_OPEN_SEARCH,
+                WidgetDeepLinkContract.ACTION_OPEN_RECENT_FILES -> navController.navigate(Routes.SEARCH)
+                WidgetDeepLinkContract.ACTION_OPEN_VIEWER -> {
+                    if (!targetPath.isNullOrBlank()) openViewer(targetPath)
+                }
+                WidgetDeepLinkContract.ACTION_OPEN_APPS -> navController.navigate(Routes.APPS)
+                WidgetDeepLinkContract.ACTION_OPEN_NETWORK,
+                WidgetDeepLinkContract.ACTION_QUICK_SEND_FILES,
+                WidgetDeepLinkContract.ACTION_QUICK_RECEIVE_FILES -> navController.navigate(Routes.NETWORK)
+                WidgetDeepLinkContract.ACTION_OPEN_RECYCLE_BIN -> navController.navigate(Routes.RECYCLE_BIN)
+                WidgetDeepLinkContract.ACTION_OPEN_OPERATIONS -> navController.navigate(Routes.OPERATIONS)
+                WidgetDeepLinkContract.ACTION_GRANT_PERMISSION -> requestStorageAccess()
+                WidgetDeepLinkContract.ACTION_QUICK_COMPRESS -> openArchiveScreen(compressPaths = emptyList())
+                WidgetDeepLinkContract.ACTION_QUICK_EXTRACT -> openArchiveScreen()
+                WidgetDeepLinkContract.ACTION_QUICK_BATCH_RENAME -> {
+                    pendingRenamePaths = emptyList()
+                    navController.navigate(Routes.BATCH_RENAME)
+                }
+                WidgetDeepLinkContract.ACTION_QUICK_CHECKSUM -> {
+                    pendingChecksumPaths = emptyList()
+                    navController.navigate(Routes.CHECKSUM)
+                }
+                WidgetDeepLinkContract.ACTION_QUICK_COMPARE -> {
+                    pendingComparePaths = emptyList()
+                    navController.navigate(Routes.COMPARE)
+                }
+                WidgetDeepLinkContract.ACTION_QUICK_SPLIT_MERGE -> {
+                    pendingSplitMergePaths = emptyList()
+                    navController.navigate(Routes.SPLIT_MERGE)
+                }
+                WidgetDeepLinkContract.ACTION_QUICK_INSPECTOR -> {
+                    toolsPickerRequest = ToolPickerPresets.inspector() to ViewerMode.INSPECTOR
+                }
+                WidgetDeepLinkContract.ACTION_QUICK_CREATE_FILE -> {
+                    toolsPickerRequest = ToolPickerPresets.textEditor() to ViewerMode.TEXT_EDIT
+                }
+                WidgetDeepLinkContract.ACTION_QUICK_CREATE_FOLDER -> {
+                    navigateTopTab(MainNavTab.FILES)
+                }
+                WidgetDeepLinkContract.ACTION_QUICK_IMPORT -> {
+                    pendingImportDestDir = viewModel.tabs.value.getOrNull(viewModel.activeTabIndex.value)?.path
+                        ?: viewModel.defaultAccessibleRoot()
+                    importFilesLauncher.launch(arrayOf("*/*"))
+                }
+            }
+        }
     }
 
     SharedTransitionLayout {
@@ -464,7 +573,7 @@ private fun FileNodeAppShell(
                                 }
                             }
 
-                            val navDuration = motion.duration(240)
+                            val navDuration = motion.duration(210)
                             NavHost(
                                 navController = navController,
                                 startDestination = Routes.HOME,
@@ -475,13 +584,13 @@ private fun FileNodeAppShell(
                                         val isTopTab = targetState.destination.route in topLevelRoutes &&
                                             initialState.destination.route in topLevelRoutes
                                         if (isTopTab) {
-                                            fadeIn(tween(motion.duration(170), easing = FastOutSlowInEasing))
+                                            fadeIn(tween(motion.duration(150), easing = FastOutSlowInEasing))
                                         } else {
                                             fadeIn(tween(navDuration, easing = FastOutSlowInEasing)) +
                                                 slideIntoContainer(
                                                     towards = AnimatedContentTransitionScope.SlideDirection.Start,
                                                     animationSpec = tween(navDuration, easing = FastOutSlowInEasing),
-                                                    initialOffset = { (it * 0.16f).toInt() },
+                                                    initialOffset = { (it * 0.14f).toInt() },
                                                 )
                                         }
                                     }
@@ -492,13 +601,13 @@ private fun FileNodeAppShell(
                                         val isTopTab = targetState.destination.route in topLevelRoutes &&
                                             initialState.destination.route in topLevelRoutes
                                         if (isTopTab) {
-                                            fadeOut(tween(motion.duration(130), easing = FastOutSlowInEasing))
+                                            fadeOut(tween(motion.duration(110), easing = FastOutSlowInEasing))
                                         } else {
                                             fadeOut(tween(navDuration, easing = FastOutSlowInEasing)) +
                                                 slideOutOfContainer(
                                                     towards = AnimatedContentTransitionScope.SlideDirection.Start,
                                                     animationSpec = tween(navDuration, easing = FastOutSlowInEasing),
-                                                    targetOffset = { (it * 0.10f).toInt() },
+                                                    targetOffset = { (it * 0.08f).toInt() },
                                                 )
                                         }
                                     }
@@ -540,15 +649,11 @@ private fun FileNodeAppShell(
                                             onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                                             onOpenOperations = { navController.navigate(Routes.OPERATIONS) },
                                             onOpenRecycleBin = { navController.navigate(Routes.RECYCLE_BIN) },
-                                            onOpenNetworkShare = { navController.navigate(Routes.NETWORK) },
                                             onOpenFileViewer = { openViewer(it) },
                                             onNavigateToFolder = { path ->
                                                 viewModel.navigateToPath(path)
                                                 navigateTopTab(MainNavTab.FILES)
                                             },
-                                            onRequestCreateFolder = { dialogNameInput = ""; showCreateFolderDialog = true },
-                                            onRequestCreateFile = { dialogNameInput = ""; showCreateFileDialog = true },
-                                            onRequestImportFile = { importFileLauncher.launch(arrayOf("*/*")) },
                                             onRequestAllFilesPermission = { requestStorageAccess() },
                                         )
                                     }
@@ -562,7 +667,11 @@ private fun FileNodeAppShell(
                                             onOpenFileViewer = { openViewer(it) },
                                             onOpenFileInspector = { openViewer(it, ViewerMode.INSPECTOR) },
                                             onOpenArchiveBrowser = { openArchiveScreen(browsePath = it) },
-                                            onOpenCreateArchive = { openArchiveScreen(compressPaths = it) },
+                                            onOpenCreateArchive = { paths, dest -> openArchiveScreen(compressPaths = paths, destFolder = dest) },
+                                            onRequestImportFiles = { destDir ->
+                                                pendingImportDestDir = destDir
+                                                importFilesLauncher.launch(arrayOf("*/*"))
+                                            },
                                             onOpenBatchRename = {
                                                 pendingRenamePaths = it
                                                 navController.navigate(Routes.BATCH_RENAME)
@@ -718,6 +827,7 @@ private fun FileNodeAppShell(
                                             viewModel = viewModel,
                                             initialArchiveToBrowse = browse,
                                             initialPathsToCompress = pendingArchivePaths,
+                                            initialDestinationFolder = pendingArchiveDestFolder,
                                             onBack = { navController.popBackStack() },
                                             onPickFilesForArchive = { navigateTopTab(MainNavTab.FILES) },
                                             onPickArchiveToExtract = { pickArchiveLauncher.launch(arrayOf("*/*")) },
@@ -751,6 +861,7 @@ private fun FileNodeAppShell(
                                             viewModel = viewModel,
                                             onBack = { navController.popBackStack() },
                                             onRequestAllFilesPermission = { requestStorageAccess() },
+                                            onOpenWidgets = { navController.navigate(Routes.WIDGETS) },
                                         )
                                     }
                                 }
@@ -861,6 +972,12 @@ private fun FileNodeAppShell(
                                         TerminalUtilityScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
                                     }
                                 }
+
+                                composable(Routes.WIDGETS) {
+                                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                                        WidgetsSettingsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                                    }
+                                }
                             }
                         }
                     }
@@ -900,50 +1017,6 @@ private fun FileNodeAppShell(
                 }
             }
         }
-    }
-
-    if (showCreateFolderDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateFolderDialog = false },
-            title = { Text("Create Folder") },
-            text = {
-                OutlinedTextField(
-                    value = dialogNameInput,
-                    onValueChange = { dialogNameInput = it },
-                    label = { Text("Folder name") },
-                    singleLine = true,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.createFolder(viewModel.defaultAccessibleRoot(), dialogNameInput)
-                    showCreateFolderDialog = false
-                }) { Text("Create") }
-            },
-            dismissButton = { TextButton(onClick = { showCreateFolderDialog = false }) { Text("Cancel") } },
-        )
-    }
-
-    if (showCreateFileDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateFileDialog = false },
-            title = { Text("Create File") },
-            text = {
-                OutlinedTextField(
-                    value = dialogNameInput,
-                    onValueChange = { dialogNameInput = it },
-                    label = { Text("File name (e.g. notes.txt)") },
-                    singleLine = true,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.createFile(viewModel.defaultAccessibleRoot(), dialogNameInput)
-                    showCreateFileDialog = false
-                }) { Text("Create") }
-            },
-            dismissButton = { TextButton(onClick = { showCreateFileDialog = false }) { Text("Cancel") } },
-        )
     }
 }
 

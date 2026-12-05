@@ -44,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ListDensity
+import com.example.data.model.ScanIntensity
+import com.example.data.model.ScanMode
 import com.example.data.model.ViewMode
 import com.example.ui.FileNodeViewModel
 import com.example.ui.components.SectionHeaderLabel
@@ -70,6 +72,7 @@ fun SettingsScreen(
     viewModel: FileNodeViewModel,
     onBack: () -> Unit,
     onRequestAllFilesPermission: () -> Unit,
+    onOpenWidgets: () -> Unit = {},
 ) {
     val palette = LocalFileNodePalette.current
     val motion = LocalMotionConfig.current
@@ -311,6 +314,118 @@ fun SettingsScreen(
                         )
                         Text(
                             "Clear vault credentials and encrypted containers to initialize a fresh vault",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText,
+                        )
+                    }
+                }
+            }
+
+            item {
+                HorizontalDivider(color = palette.divider)
+                Spacer(modifier = Modifier.height(4.dp))
+                SectionHeaderLabel("Storage Analysis")
+                Spacer(modifier = Modifier.height(6.dp))
+                Text("Default Scan Mode", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ScanMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = prefs.defaultScanMode == mode,
+                            onClick = { viewModel.setDefaultScanMode(mode) },
+                            label = { Text(mode.label) },
+                            modifier = Modifier.pressScale(),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("Scan Intensity", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ScanIntensity.entries.forEach { intensity ->
+                        FilterChip(
+                            selected = prefs.scanIntensity == intensity,
+                            onClick = { viewModel.setScanIntensity(intensity) },
+                            label = { Text(intensity.label) },
+                            modifier = Modifier.pressScale(),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("Large File Threshold", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(25, 50, 100, 250).forEach { mb ->
+                        FilterChip(
+                            selected = prefs.scanLargeThresholdMb == mb,
+                            onClick = { viewModel.setScanLargeThresholdMb(mb) },
+                            label = { Text("$mb MB") },
+                            modifier = Modifier.pressScale(),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("Old File Age Threshold", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(90, 180, 365).forEach { days ->
+                        FilterChip(
+                            selected = prefs.scanOldAgeDays == days,
+                            onClick = { viewModel.setScanOldAgeDays(days) },
+                            label = { Text("$days days") },
+                            modifier = Modifier.pressScale(),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                SettingSwitchRow("Include Hidden Files in Scan", "Scan dot-prefixed folders and files", prefs.scanIncludeHidden) {
+                    viewModel.updateBooleanPref("scan_include_hidden", it)
+                }
+                SettingSwitchRow("Automatic Refresh", "Refresh cached overview when files change", prefs.scanAutoRefresh) {
+                    viewModel.updateBooleanPref("scan_auto_refresh", it)
+                }
+                SettingSwitchRow("Background Scanning", "Continue active scans when leaving Storage Analyzer", prefs.scanBackgroundEnabled) {
+                    viewModel.updateBooleanPref("scan_background_enabled", it)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(
+                        onClick = { viewModel.clearAnalyzerCache() },
+                        modifier = Modifier.pressScale(),
+                    ) {
+                        Text("Clear Scan Cache", color = palette.primaryText)
+                    }
+                    TextButton(
+                        onClick = { viewModel.runStorageAnalysis(mode = ScanMode.STANDARD) },
+                        modifier = Modifier.pressScale(),
+                    ) {
+                        Text("Full Rescan", color = palette.accent)
+                    }
+                }
+            }
+
+            item {
+                HorizontalDivider(color = palette.divider)
+                Spacer(modifier = Modifier.height(4.dp))
+                SectionHeaderLabel("Widgets")
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    color = palette.cardBg,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pressScale()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onOpenWidgets)
+                        .testTag("settings_widgets_card"),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            "Home Screen Widgets",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.primaryText,
+                        )
+                        Text(
+                            "Preview, add, and customize FileNode Storage, Quick Launch, Quick Actions, Recent Files, Pinned Folders, Cleanup & Activity widgets",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.secondaryText,
                         )

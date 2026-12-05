@@ -63,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -100,7 +101,9 @@ import com.example.ui.theme.LocalMotionConfig
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.fileNodeSharedBounds
 import com.example.util.FormatUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -126,12 +129,8 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenOperations: () -> Unit,
     onOpenRecycleBin: () -> Unit,
-    onOpenNetworkShare: () -> Unit,
     onOpenFileViewer: (String) -> Unit,
     onNavigateToFolder: (String) -> Unit,
-    onRequestCreateFolder: () -> Unit,
-    onRequestCreateFile: () -> Unit,
-    onRequestImportFile: () -> Unit,
     onRequestAllFilesPermission: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -142,7 +141,6 @@ fun HomeScreen(
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val breakdown by viewModel.storageBreakdown.collectAsStateWithLifecycle()
     val operations by viewModel.operations.collectAsStateWithLifecycle()
-    val clipboard by viewModel.clipboard.collectAsStateWithLifecycle()
     val hasAllAccess by viewModel.hasAllFilesAccess.collectAsStateWithLifecycle()
     val homeEntranceCompleted by viewModel.homeEntranceCompleted.collectAsStateWithLifecycle()
     val playEntrance = remember { !homeEntranceCompleted }
@@ -167,7 +165,6 @@ fun HomeScreen(
     }
 
     var overflowExpanded by remember { mutableStateOf(false) }
-    var fabExpanded by remember { mutableStateOf(false) }
     var showCustomizeDialog by remember { mutableStateOf(false) }
 
     val timeText = remember(nowMillis) {
@@ -519,12 +516,24 @@ fun HomeScreen(
                 }
             }
 
-            // Optional Recent Files Module (excludes vault paths)
+            // Optional Recent Files Module (excludes vault paths, resolved off UI thread)
             if (prefs.showRecentModule && prefs.recentFiles.isNotEmpty()) {
                 item {
-                    val existingRecents = prefs.recentFiles.filter {
-                        !it.contains(".filenode_vault") && File(it).exists()
-                    }.take(4)
+                    val existingRecents by produceState(
+                        initialValue = emptyList<Triple<String, Boolean, Long>>(),
+                        key1 = prefs.recentFiles,
+                    ) {
+                        value = withContext(Dispatchers.IO) {
+                            prefs.recentFiles.asSequence()
+                                .filter { !it.contains(".filenode_vault") }
+                                .mapNotNull { path ->
+                                    val f = File(path)
+                                    if (f.exists()) Triple(path, f.isDirectory, if (f.isFile) f.length() else 0L) else null
+                                }
+                                .take(4)
+                                .toList()
+                        }
+                    }
                     if (existingRecents.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SectionHeaderLabel("Recent Files")
@@ -534,15 +543,15 @@ fun HomeScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column {
-                                    existingRecents.forEachIndexed { idx, path ->
-                                        val file = File(path)
+                                    existingRecents.forEachIndexed { idx, (path, isDir, sizeBytes) ->
+                                        val name = remember(path) { path.substringAfterLast('/').ifEmpty { path } }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .pressScale(pressedScale = 0.985f)
                                                 .clickable {
                                                     if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    if (file.isDirectory) onNavigateToFolder(path)
+                                                    if (isDir) onNavigateToFolder(path)
                                                     else onOpenFileViewer(path)
                                                 }
                                                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -556,7 +565,7 @@ fun HomeScreen(
                                             )
                                             Spacer(modifier = Modifier.width(12.dp))
                                             Text(
-                                                text = file.name,
+                                                text = name,
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = palette.primaryText,
                                                 modifier = Modifier.weight(1f),
@@ -564,7 +573,7 @@ fun HomeScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
-                                                text = FormatUtils.formatBytes(file.length()),
+                                                text = FormatUtils.formatBytes(sizeBytes),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = palette.secondaryText,
                                             )
@@ -580,10 +589,26 @@ fun HomeScreen(
                 }
             }
 
-            // Optional Favourites / Bookmarks Module
+            // Optional Favourites / Bookmarks Module (resolved off UI thread)
             if (prefs.showFavouritesModule && (prefs.bookmarks.isNotEmpty() || prefs.favourites.isNotEmpty())) {
                 item {
-                    val favList = (prefs.bookmarks + prefs.favourites).distinct().filter { File(it).exists() }.take(4)
+                    val favList by produceState(
+                        initialValue = emptyList<Pair<String, Boolean>>(),
+                        key1 = prefs.bookmarks,
+                        key2 = prefs.favourites,
+                    ) {
+                        value = withContext(Dispatchers.IO) {
+                            (prefs.bookmarks + prefs.favourites)
+                                .asSequence()
+                                .distinct()
+                                .mapNotNull { path ->
+                                    val f = File(path)
+                                    if (f.exists()) path to f.isDirectory else null
+                                }
+                                .take(4)
+                                .toList()
+                        }
+                    }
                     if (favList.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SectionHeaderLabel("Bookmarks & Favourites")
@@ -593,15 +618,15 @@ fun HomeScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column {
-                                    favList.forEachIndexed { idx, path ->
-                                        val file = File(path)
+                                    favList.forEachIndexed { idx, (path, isDir) ->
+                                        val name = remember(path) { path.substringAfterLast('/').ifEmpty { path } }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .pressScale(pressedScale = 0.985f)
                                                 .clickable {
                                                     if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    if (file.isDirectory) onNavigateToFolder(path)
+                                                    if (isDir) onNavigateToFolder(path)
                                                     else onOpenFileViewer(path)
                                                 }
                                                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -615,7 +640,7 @@ fun HomeScreen(
                                             )
                                             Spacer(modifier = Modifier.width(12.dp))
                                             Text(
-                                                text = file.name.ifEmpty { path },
+                                                text = name,
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = palette.primaryText,
                                                 modifier = Modifier.weight(1f),
@@ -631,118 +656,6 @@ fun HomeScreen(
                             }
                         }
                     }
-                }
-            }
-        }
-
-        // Scrim overlay when Quick Actions FAB menu is expanded
-        AnimatedVisibility(
-            visible = fabExpanded,
-            enter = fadeIn(motion.fastTween(160)),
-            exit = fadeOut(motion.fastTween(140)),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.24f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { fabExpanded = false }
-            )
-        }
-
-        // Compact Expanded Quick Actions Menu + Rotating Red Circular FAB
-        val fabRotation by animateFloatAsState(
-            targetValue = if (fabExpanded) 45f else 0f,
-            animationSpec = if (motion.effectivelyReduced) snap() else motion.precisionSpring(lowBounce = true),
-            label = "fabRotation",
-        )
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 18.dp),
-            horizontalAlignment = Alignment.End,
-        ) {
-            AnimatedVisibility(
-                visible = fabExpanded,
-                enter = fadeIn(motion.fastTween(180)) +
-                    expandVertically(motion.precisionSpring(), expandFrom = Alignment.Bottom) +
-                    scaleIn(
-                        animationSpec = motion.precisionSpring(),
-                        initialScale = 0.92f,
-                        transformOrigin = TransformOrigin(0.9f, 1f),
-                    ),
-                exit = fadeOut(motion.fastTween(130)) +
-                    shrinkVertically(motion.fastTween(140), shrinkTowards = Alignment.Bottom) +
-                    scaleOut(
-                        animationSpec = motion.fastTween(130),
-                        targetScale = 0.94f,
-                        transformOrigin = TransformOrigin(0.9f, 1f),
-                    ),
-            ) {
-                Surface(
-                    color = palette.darkSurface,
-                    shape = RoundedCornerShape(20.dp),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.padding(bottom = 12.dp),
-                ) {
-                    Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                        QuickFabAction("Create Folder", Icons.Outlined.CreateNewFolder) {
-                            fabExpanded = false; onRequestCreateFolder()
-                        }
-                        QuickFabAction("Create File", Icons.Outlined.NoteAdd) {
-                            fabExpanded = false; onRequestCreateFile()
-                        }
-                        QuickFabAction("Create Archive", Icons.Outlined.Archive) {
-                            fabExpanded = false; onOpenArchive()
-                        }
-                        QuickFabAction("Import File", Icons.Outlined.FileUpload) {
-                            fabExpanded = false; onRequestImportFile()
-                        }
-                        if (clipboard.paths.isNotEmpty()) {
-                            QuickFabAction("Paste (${clipboard.paths.size})", Icons.Outlined.ContentPaste) {
-                                fabExpanded = false
-                                viewModel.pasteClipboard(viewModel.defaultAccessibleRoot())
-                            }
-                        }
-                        QuickFabAction("Bookmark Root", Icons.Outlined.BookmarkAdd) {
-                            fabExpanded = false
-                            viewModel.toggleBookmark(viewModel.defaultAccessibleRoot())
-                            viewModel.showMessage("Toggled root bookmark")
-                        }
-                        QuickFabAction("Network Share", Icons.Outlined.Wifi) {
-                            fabExpanded = false; onOpenNetworkShare()
-                        }
-                    }
-                }
-            }
-
-            StaggeredEntrance(index = 5, playAnimation = playEntrance) {
-                FloatingActionButton(
-                    onClick = {
-                        if (motion.hapticsEnabled) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                        fabExpanded = !fabExpanded
-                    },
-                    shape = CircleShape,
-                    containerColor = palette.accent,
-                    contentColor = PureWhite,
-                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
-                    modifier = Modifier
-                        .size(56.dp)
-                        .pressScale(pressedScale = 0.92f)
-                        .testTag("home_fab_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = "Quick Actions",
-                        modifier = Modifier.graphicsLayer {
-                            rotationZ = fabRotation
-                        },
-                    )
                 }
             }
         }
@@ -826,41 +739,6 @@ fun HomeScreen(
                     Text("Done")
                 }
             },
-        )
-    }
-}
-
-@Composable
-private fun QuickFabAction(
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-) {
-    val palette = LocalFileNodePalette.current
-    val motion = LocalMotionConfig.current
-    val haptic = LocalHapticFeedback.current
-    Row(
-        modifier = Modifier
-            .width(200.dp)
-            .pressScale()
-            .clickable {
-                if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
-            .padding(horizontal = 16.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = palette.onDarkSurface,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-            color = palette.onDarkSurface,
         )
     }
 }

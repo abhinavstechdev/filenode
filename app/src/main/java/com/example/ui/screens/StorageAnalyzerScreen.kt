@@ -32,13 +32,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Storage
@@ -47,6 +53,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -76,6 +83,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.FileNodeItem
 import com.example.data.model.RiskLevel
+import com.example.data.model.ScanLifecycleState
+import com.example.data.model.ScanMode
 import com.example.ui.FileNodeViewModel
 import com.example.ui.components.DottedCategoryChart
 import com.example.ui.components.NineDotLoadingIndicator
@@ -110,6 +119,8 @@ fun StorageAnalyzerScreen(
     val xRayPath by viewModel.xRayPath.collectAsStateWithLifecycle()
     val xRayNodes by viewModel.xRayNodes.collectAsStateWithLifecycle()
     val scopeRoots by viewModel.analyzerScopeRoots.collectAsStateWithLifecycle()
+    val scanProgress by viewModel.scanProgress.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
 
     var xRayMode by remember { mutableStateOf(initialFocusSection == "xray") }
     var highlightedCategory by remember { mutableStateOf<String?>(null) }
@@ -117,6 +128,8 @@ fun StorageAnalyzerScreen(
     var activeFindingFiles by remember { mutableStateOf<List<FileNodeItem>>(emptyList()) }
     var showCleanupSheet by remember { mutableStateOf(initialFocusSection == "cleanup") }
     var confirmCleanupDialog by remember { mutableStateOf(false) }
+    var selectedScanMode by remember(prefs.defaultScanMode) { mutableStateOf(prefs.defaultScanMode) }
+    var pendingScopeChange by remember { mutableStateOf<List<String>?>(null) }
 
     BackHandler(enabled = xRayMode && activeFindingTitle == null && !showCleanupSheet) {
         xRayMode = false
@@ -134,7 +147,7 @@ fun StorageAnalyzerScreen(
 
     LaunchedEffect(Unit) {
         if (findings.lastScannedAt == 0L && !findings.isScanning) {
-            viewModel.runStorageAnalysis()
+            viewModel.runStorageAnalysis(mode = prefs.defaultScanMode)
         }
     }
 
@@ -157,23 +170,24 @@ fun StorageAnalyzerScreen(
         }
     }
 
-    val segments = remember(breakdown, palette) {
+    val othersOrUnclassifiedLabel = if (findings.isScanning || findings.isPartial) "Unclassified" else "Others"
+    val segments = remember(breakdown, palette, othersOrUnclassifiedLabel) {
         listOf(
             RingSegment("Apps", breakdown.appsBytes, palette.accent),
             RingSegment("Videos", breakdown.videosBytes, palette.chartChartDarkDot),
             RingSegment("Images", breakdown.imagesBytes, palette.chartChartMidDot),
             RingSegment("Docs", breakdown.docsBytes, palette.chartChartLightDot),
-            RingSegment("Others", breakdown.audioBytes + breakdown.archivesBytes + breakdown.othersBytes + breakdown.systemBytes, palette.chartChartFaintDot),
+            RingSegment(othersOrUnclassifiedLabel, breakdown.audioBytes + breakdown.archivesBytes + breakdown.othersBytes + breakdown.systemBytes, palette.chartChartFaintDot),
         )
     }
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxSize()
             .fileNodeSharedBounds("bento_container_analyzer", cornerRadius = 0.dp)
             .background(palette.primaryBg)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
             // Fixed Top Header
             Row(
                 modifier = Modifier
@@ -209,7 +223,7 @@ fun StorageAnalyzerScreen(
                 IconButton(
                     onClick = {
                         if (motion.hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.runStorageAnalysis()
+                        viewModel.runStorageAnalysis(mode = selectedScanMode)
                     },
                     modifier = Modifier.pressScale(),
                 ) {
@@ -233,7 +247,7 @@ fun StorageAnalyzerScreen(
             ) { isXRay ->
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 96.dp),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     item {
@@ -252,30 +266,169 @@ fun StorageAnalyzerScreen(
                             allowManualEntry = false,
                             cardTestTag = "analyzer_scope_card",
                             onPathsChanged = { chosen ->
-                                if (chosen.isEmpty() || com.example.ui.components.ENTIRE_ACCESSIBLE_STORAGE in chosen) {
-                                    viewModel.setAnalyzerScopeRoots(emptyList())
+                                val nextScope = if (chosen.isEmpty() || com.example.ui.components.ENTIRE_ACCESSIBLE_STORAGE in chosen) {
+                                    emptyList()
                                 } else {
-                                    viewModel.setAnalyzerScopeRoots(chosen)
+                                    chosen
+                                }
+                                if (findings.isScanning) {
+                                    pendingScopeChange = nextScope
+                                } else {
+                                    viewModel.setAnalyzerScopeRoots(nextScope)
+                                    viewModel.runStorageAnalysis(nextScope, mode = selectedScanMode)
                                 }
                             },
                         )
                     }
 
-                    if (findings.isScanning && showScanningDotIndicator) {
-                        item {
+                    // Scan Mode Selector (Quick / Standard / Deep)
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                ScanMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = selectedScanMode == mode,
+                                        onClick = {
+                                            selectedScanMode = mode
+                                            viewModel.runStorageAnalysis(mode = mode)
+                                        },
+                                        label = { Text(mode.label) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .pressScale()
+                                            .testTag("scan_mode_${mode.name.lowercase()}"),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = selectedScanMode.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryText,
+                            )
+                        }
+                    }
+
+                    // Cancellable / Pausable Scan Status Card
+                    if (scanProgress.state != ScanLifecycleState.IDLE && scanProgress.state != ScanLifecycleState.COMPLETED) {
+                        item {
+                            Surface(
+                                color = palette.darkSurface,
+                                shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .testTag("scan_status_card"),
                             ) {
-                                NineDotLoadingIndicator(size = 22.dp)
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text(
-                                    text = analysisStatus,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.secondaryText,
-                                )
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (scanProgress.state == ScanLifecycleState.SCANNING) {
+                                            NineDotLoadingIndicator(size = 20.dp)
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = when (scanProgress.state) {
+                                                    ScanLifecycleState.PAUSED -> "Paused · ${scanProgress.phase.label}"
+                                                    ScanLifecycleState.CANCELLING -> "Cancelling scan..."
+                                                    ScanLifecycleState.CANCELLED -> "Cancelled · Partial results preserved"
+                                                    ScanLifecycleState.PARTIALLY_COMPLETED -> "Partially completed · ${scanProgress.inaccessibleFolders} restricted"
+                                                    ScanLifecycleState.FAILED -> scanProgress.errorMessage ?: "Scan failed"
+                                                    else -> scanProgress.phase.label
+                                                },
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = palette.onDarkSurface,
+                                            )
+                                            if (!scanProgress.isMinimized && scanProgress.currentFolder.isNotBlank()) {
+                                                Text(
+                                                    text = scanProgress.currentFolder,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = palette.onDarkSurfaceSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        IconButton(onClick = { viewModel.toggleMinimizeStorageScan() }) {
+                                            Icon(
+                                                imageVector = if (scanProgress.isMinimized) Icons.Outlined.ExpandMore else Icons.Outlined.ExpandLess,
+                                                contentDescription = "Minimize",
+                                                tint = palette.onDarkSurfaceSecondary,
+                                            )
+                                        }
+                                    }
+
+                                    if (!scanProgress.isMinimized) {
+                                        val isActive = scanProgress.state == ScanLifecycleState.SCANNING || scanProgress.state == ScanLifecycleState.PAUSED
+                                        if (isActive) {
+                                            val prog = scanProgress.progressFraction
+                                            if (prog != null) {
+                                                LinearProgressIndicator(
+                                                    progress = { prog },
+                                                    color = palette.accent,
+                                                    trackColor = palette.onDarkSurfaceSecondary.copy(alpha = 0.25f),
+                                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                                                )
+                                            } else {
+                                                LinearProgressIndicator(
+                                                    color = palette.accent,
+                                                    trackColor = palette.onDarkSurfaceSecondary.copy(alpha = 0.25f),
+                                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                                                )
+                                            }
+                                        }
+
+                                        Text(
+                                            text = "${scanProgress.filesDiscovered} files · ${scanProgress.foldersScanned} folders · ${FormatUtils.formatBytes(scanProgress.bytesAnalyzed)} · ${(scanProgress.elapsedMs / 1000L)}s",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.onDarkSurfaceSecondary,
+                                        )
+
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (scanProgress.supportsPause && (scanProgress.state == ScanLifecycleState.SCANNING || scanProgress.state == ScanLifecycleState.PAUSED)) {
+                                                TextButton(
+                                                    onClick = {
+                                                        if (scanProgress.state == ScanLifecycleState.PAUSED) viewModel.resumeStorageScan()
+                                                        else viewModel.pauseStorageScan()
+                                                    },
+                                                    modifier = Modifier.testTag("scan_pause_resume_button"),
+                                                ) {
+                                                    Icon(
+                                                        if (scanProgress.state == ScanLifecycleState.PAUSED) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                                                        null,
+                                                        tint = palette.onDarkSurface,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        if (scanProgress.state == ScanLifecycleState.PAUSED) "Resume" else "Pause",
+                                                        color = palette.onDarkSurface,
+                                                    )
+                                                }
+                                            }
+                                            if (scanProgress.state == ScanLifecycleState.SCANNING || scanProgress.state == ScanLifecycleState.PAUSED) {
+                                                TextButton(
+                                                    onClick = { viewModel.cancelStorageScan() },
+                                                    modifier = Modifier.testTag("scan_cancel_button"),
+                                                ) {
+                                                    Icon(Icons.Outlined.Cancel, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Cancel", color = palette.accent)
+                                                }
+                                            } else if (scanProgress.state == ScanLifecycleState.CANCELLED || scanProgress.state == ScanLifecycleState.FAILED) {
+                                                TextButton(
+                                                    onClick = { viewModel.runStorageAnalysis(mode = selectedScanMode) },
+                                                ) {
+                                                    Text("Rescan", color = palette.accent)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -563,23 +716,68 @@ fun StorageAnalyzerScreen(
             }
         }
 
-        // Prominent Red Smart Cleanup CTA at bottom
-        Button(
-            onClick = { showCleanupSheet = true },
-            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = PureWhite),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp)
-                .height(54.dp)
-                .pressScale()
-                .testTag("smart_cleanup_button"),
+        // Dedicated Non-Overlapping Smart Cleanup Bottom Action Bar
+        Surface(
+            color = palette.primaryBg,
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Icon(Icons.Outlined.CleaningServices, null, modifier = Modifier.size(20.dp))
-            Spacer(modifier = Modifier.width(10.dp))
-            Text("Smart Cleanup", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = palette.divider, thickness = 0.6.dp)
+                if (findings.isScanning || findings.isPartial) {
+                    Text(
+                        text = if (findings.isScanning) {
+                            "Scan in progress — cleanup recommendations are partial"
+                        } else {
+                            "Partial scan results — run Standard or Deep scan for full coverage"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryText,
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
+                    )
+                }
+                Button(
+                    onClick = { showCleanupSheet = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = PureWhite),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .height(54.dp)
+                        .pressScale()
+                        .testTag("smart_cleanup_button"),
+                ) {
+                    Icon(Icons.Outlined.CleaningServices, null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        if (findings.isScanning) "Review Partial Cleanup" else "Smart Cleanup",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                }
+            }
         }
+    }
+
+    if (pendingScopeChange != null) {
+        AlertDialog(
+            onDismissRequest = { pendingScopeChange = null },
+            title = { Text("Change Analysis Scope?") },
+            text = { Text("A storage scan is currently running. Cancel the current scan and start analyzing the new scope?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val next = pendingScopeChange!!
+                        pendingScopeChange = null
+                        viewModel.cancelStorageScan()
+                        viewModel.setAnalyzerScopeRoots(next)
+                        viewModel.runStorageAnalysis(next, mode = selectedScanMode)
+                    },
+                ) { Text("Switch Scope", color = palette.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingScopeChange = null }) { Text("Keep Scanning") }
+            },
+        )
     }
 
     // Finding Detail Sheet

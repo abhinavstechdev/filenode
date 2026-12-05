@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Lock
@@ -98,10 +99,16 @@ import com.example.data.model.FileCategory
 import com.example.data.model.VaultItem
 import com.example.ui.FileNodeViewModel
 import com.example.ui.components.AnimatedCountLabel
+import com.example.ui.components.ContextAwareFabMenu
+import com.example.ui.components.FabMenuAction
 import com.example.ui.components.FileNodeAnimatedChip
 import com.example.ui.components.FileNodeEmptyState
 import com.example.ui.components.NineDotLoadingIndicator
 import com.example.ui.components.PatternLockView
+import com.example.ui.components.PickerFilterSpec
+import com.example.ui.components.PickerSelectionMode
+import com.example.ui.components.ToolPickerConfig
+import com.example.ui.components.UniversalFilePickerSheet
 import com.example.ui.components.iconForFile
 import com.example.ui.components.pressScale
 import com.example.ui.components.rememberHorizontalShakeOffset
@@ -144,6 +151,8 @@ fun VaultScreen(
     var showConcealedConsole by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showMoveFolderDialog by remember { mutableStateOf(false) }
+    var showImportFolderPicker by remember { mutableStateOf(false) }
+    var fabExpanded by remember { mutableStateOf(false) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     val shakeOffset = rememberHorizontalShakeOffset(vaultState.failedAuthShakeTick)
@@ -484,11 +493,14 @@ fun VaultScreen(
             FileCategory.ARCHIVES,
         )
 
-        Column(
+        Box(
             modifier = modifier
                 .fillMaxSize()
                 .fileNodeSharedBounds("bento_container_vault", cornerRadius = 0.dp)
-                .background(palette.primaryBg)
+                .background(palette.primaryBg),
+        ) {
+        Column(
+            modifier = Modifier.fillMaxSize()
         ) {
             // Header — Discreet long-press on Shield opens Owner Verification ONLY in Genuine Vault
             Row(
@@ -800,6 +812,46 @@ fun VaultScreen(
         }
             }
         }
+
+        val vaultFabActions = remember(vaultState.isUnlocked) {
+            if (!vaultState.isUnlocked) {
+                emptyList()
+            } else {
+                listOf(
+                    FabMenuAction(
+                        id = "vault_import_files",
+                        label = "Import Private Files",
+                        icon = Icons.Outlined.FileUpload,
+                        testTag = "vault_fab_import_files",
+                        onClick = { onRequestImportFile() },
+                    ),
+                    FabMenuAction(
+                        id = "vault_create_folder",
+                        label = "Create Private Folder",
+                        icon = Icons.Outlined.CreateNewFolder,
+                        testTag = "vault_fab_create_folder",
+                        onClick = { showNewFolderDialog = true },
+                    ),
+                    FabMenuAction(
+                        id = "vault_import_folder",
+                        label = "Import Private Folder",
+                        icon = Icons.Outlined.Folder,
+                        testTag = "vault_fab_import_folder",
+                        onClick = { showImportFolderPicker = true },
+                    ),
+                )
+            }
+        }
+
+        ContextAwareFabMenu(
+            actions = vaultFabActions,
+            visible = vaultState.isUnlocked,
+            expanded = fabExpanded,
+            onExpandedChange = { fabExpanded = it },
+            fabTestTag = "vault_fab_button",
+            fabContentDescription = "Private Vault Actions",
+        )
+        }
     }
 
     if (deleteConfirmItem != null) {
@@ -891,6 +943,27 @@ fun VaultScreen(
             },
             confirmButton = {},
             dismissButton = { TextButton(onClick = { showMoveFolderDialog = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (showImportFolderPicker && vaultState.isUnlocked) {
+        UniversalFilePickerSheet(
+            viewModel = viewModel,
+            config = ToolPickerConfig(
+                toolId = "vault_import_folder",
+                title = "Import Private Folder",
+                selectionMode = PickerSelectionMode.SINGLE_FOLDER,
+                filterSpec = PickerFilterSpec(allowFiles = false, allowFolders = true),
+                confirmButtonVerb = "Encrypt & Import",
+                emptySelectionHint = "Select a folder to encrypt into Private Vault",
+            ),
+            onDismiss = { showImportFolderPicker = false },
+            onConfirmSelection = { chosen ->
+                showImportFolderPicker = false
+                chosen.firstOrNull()?.let { folderPath ->
+                    viewModel.importFolderToVault(folderPath, deleteOriginal = false)
+                }
+            },
         )
     }
 }

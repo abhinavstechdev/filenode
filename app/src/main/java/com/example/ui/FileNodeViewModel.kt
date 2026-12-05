@@ -36,9 +36,14 @@ import com.example.data.model.OperationTask
 import com.example.data.model.OperationType
 import com.example.data.model.RecycleBinEntry
 import com.example.data.model.SavedWorkspace
+import com.example.data.model.ScanIntensity
+import com.example.data.model.ScanLifecycleState
+import com.example.data.model.ScanMode
+import com.example.data.model.ScanPhase
 import com.example.data.model.SmartRule
 import com.example.data.model.SortField
 import com.example.data.model.StorageBreakdown
+import com.example.data.model.StorageScanProgress
 import com.example.data.model.StorageVolumeInfo
 import com.example.data.model.VaultItem
 import com.example.data.model.ViewMode
@@ -149,8 +154,14 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
     private val _analyzerFindings = MutableStateFlow(AnalyzerFindings())
     val analyzerFindings: StateFlow<AnalyzerFindings> = _analyzerFindings.asStateFlow()
 
-    private val _analysisStatusLabel = MutableStateFlow("Scanning folders & storage breakdown...")
+    private val _analysisStatusLabel = MutableStateFlow("Ready to scan")
     val analysisStatusLabel: StateFlow<String> = _analysisStatusLabel.asStateFlow()
+
+    private val _scanProgress = MutableStateFlow(StorageScanProgress())
+    val scanProgress: StateFlow<StorageScanProgress> = _scanProgress.asStateFlow()
+
+    private var activeScanControl: com.example.data.engine.ScanControl? = null
+    private var activeScanTaskId: String? = null
 
     // Empty list = Entire Accessible Storage; non-empty = user-selected folder(s)
     private val _analyzerScopeRoots = MutableStateFlow<List<String>>(emptyList())
@@ -253,21 +264,29 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
     private var analysisJob: Job? = null
     private var activeVaultDek: ByteArray? = null
     private var suppressNextBackgroundLock = false
+    private val lastProgressEmitMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val widgetStore by lazy { com.example.widgets.WidgetPrefsStore(getApplication()) }
 
     init {
+        com.example.widgets.WidgetActionReceiver.onOperationControlRequested = { opId, action ->
+            if (action == "toggle_pause") togglePauseTask(opId)
+        }
         refreshPermissionAndStorage()
         viewModelScope.launch {
             vaultEngine.resumePendingDestructionIfNeeded()
             val prefs = prefsRepo.preferencesFlow.first()
-            val initialPath = when {
-                prefs.startupPath.isNotEmpty() && File(prefs.startupPath).canRead() -> prefs.startupPath
-                prefs.restoreLastSession && prefs.lastVisitedPath.isNotEmpty() && File(prefs.lastVisitedPath).canRead() -> prefs.lastVisitedPath
-                else -> defaultAccessibleRoot()
+            val (initialPath, secondaryDefault) = withContext(Dispatchers.IO) {
+                val path = when {
+                    prefs.startupPath.isNotEmpty() && File(prefs.startupPath).canRead() -> prefs.startupPath
+                    prefs.restoreLastSession && prefs.lastVisitedPath.isNotEmpty() && File(prefs.lastVisitedPath).canRead() -> prefs.lastVisitedPath
+                    else -> defaultAccessibleRoot()
+                }
+                path to fileEngine.getAppWorkspaceDir().absolutePath
             }
             _tabs.value = listOf(
                 ExplorerTabState(path = initialPath, title = File(initialPath).name.ifEmpty { "Storage" })
             )
-            _secondaryPanePath.value = fileEngine.getAppWorkspaceDir().absolutePath
+            _secondaryPanePath.value = secondaryDefault
             loadActiveTab()
             loadSecondaryPane()
             _vaultState.update {
@@ -312,9 +331,15 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshPermissionAndStorage() {
         _hasAllFilesAccess.value = fileEngine.hasAllFilesAccess()
-        _storageVolumes.value = fileEngine.getStorageVolumes()
         viewModelScope.launch {
-            val quick = analyzerEngine.readQuickStorageOverview()
+            val (volumes, quick, recycleEntries) = withContext(Dispatchers.IO) {
+                Triple(
+                    fileEngine.getStorageVolumes(),
+                    analyzerEngine.readQuickStorageOverview(),
+                    fileEngine.getRecycleBinEntries(),
+                )
+            }
+            _storageVolumes.value = volumes
             _storageBreakdown.update { cur ->
                 if (_analyzerFindings.value.lastScannedAt > 0L) {
                     val accounted = quick.appsBytes + cur.videosBytes + cur.imagesBytes +
@@ -331,7 +356,8 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
                     quick
                 }
             }
-            _recycleBin.value = fileEngine.getRecycleBinEntries()
+            _recycleBin.value = recycleEntries
+            syncWidgetsNow()
         }
         if (_tabs.value.isNotEmpty()) {
             loadActiveTab()
@@ -649,6 +675,38 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun hideItems(paths: List<String>) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch {
+            var count = 0
+            for (path in paths) {
+                val f = File(path)
+                if (f.exists() && !f.name.startsWith(".")) {
+                    if (fileEngine.toggleHideFile(path).isSuccess) count++
+                }
+            }
+            _statusMessage.value = if (count > 0) "Hidden $count item(s)" else "Selected items are already hidden"
+            loadActiveTab()
+            loadHiddenFiles()
+        }
+    }
+
+    fun createHiddenFolder(parentPath: String, name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val hiddenName = if (trimmed.startsWith(".")) trimmed else ".$trimmed"
+        viewModelScope.launch {
+            fileEngine.createFolder(parentPath, hiddenName).fold(
+                onSuccess = {
+                    _statusMessage.value = "Hidden folder '$hiddenName' created"
+                    loadActiveTab()
+                    loadHiddenFiles()
+                },
+                onFailure = { _statusMessage.value = it.message ?: "Failed to create hidden folder" },
+            )
+        }
+    }
+
     fun toggleHideItem(path: String) {
         viewModelScope.launch {
             fileEngine.toggleHideFile(path).fold(
@@ -733,26 +791,79 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
         runStorageAnalysis(cleaned)
     }
 
-    fun runStorageAnalysis(scopePaths: List<String>? = null) {
+    fun runStorageAnalysis(
+        scopePaths: List<String>? = null,
+        mode: ScanMode = preferences.value.defaultScanMode,
+    ) {
         if (scopePaths != null) {
             _analyzerScopeRoots.value = scopePaths.filter { it.isNotBlank() && File(it).exists() && File(it).canRead() }.distinct()
         }
+        activeScanControl?.cancel()
         analysisJob?.cancel()
+        val control = com.example.data.engine.ScanControl()
+        activeScanControl = control
+
+        val taskId = UUID.randomUUID().toString()
+        activeScanTaskId = taskId
+        val prefs = preferences.value
+        val activeScope = _analyzerScopeRoots.value
+        val roots = if (activeScope.isEmpty()) accessibleRoots() else activeScope
+        val defaultRoot = activeScope.firstOrNull() ?: defaultAccessibleRoot()
+
+        addTask(
+            OperationTask(
+                id = taskId,
+                title = "${mode.label} Storage Scan",
+                type = OperationType.STORAGE_SCAN,
+                canPause = mode != ScanMode.QUICK,
+                canCancel = true,
+            )
+        )
+
         analysisJob = viewModelScope.launch {
-            val activeScope = _analyzerScopeRoots.value
-            val roots = if (activeScope.isEmpty()) accessibleRoots() else activeScope
-            val defaultRoot = activeScope.firstOrNull() ?: defaultAccessibleRoot()
-            _analysisStatusLabel.value = if (activeScope.isEmpty()) {
-                "Scanning folders & storage breakdown..."
-            } else {
-                "Scanning ${activeScope.size} selected folder(s)..."
-            }
-            _analyzerFindings.update { it.copy(isScanning = true) }
+            _analysisStatusLabel.value = "${mode.label} scan starting..."
+            _scanProgress.value = StorageScanProgress(
+                mode = mode,
+                state = ScanLifecycleState.SCANNING,
+                phase = ScanPhase.STORAGE_DISCOVERY,
+                supportsPause = mode != ScanMode.QUICK,
+            )
+            _analyzerFindings.update { it.copy(isScanning = mode != ScanMode.QUICK, scanMode = mode) }
             try {
-                val (finalBreakdown, finalFindings) = analyzerEngine.runFastUnifiedAnalysis(roots) { breakdown, findings, phase ->
+                val (finalBreakdown, finalFindings) = analyzerEngine.runUnifiedAnalysis(
+                    roots = roots,
+                    mode = mode,
+                    intensity = prefs.scanIntensity,
+                    largeThresholdBytes = prefs.scanLargeThresholdMb.toLong() * 1024L * 1024L,
+                    oldAgeDays = prefs.scanOldAgeDays,
+                    includeHidden = prefs.scanIncludeHidden,
+                    excludedFolders = prefs.scanExcludedFolders,
+                    control = control,
+                ) { breakdown, findings, progress ->
                     _storageBreakdown.value = breakdown
                     _analyzerFindings.value = findings
-                    _analysisStatusLabel.value = phase
+                    _scanProgress.value = progress.copy(isMinimized = _scanProgress.value.isMinimized)
+                    _analysisStatusLabel.value = when (progress.state) {
+                        ScanLifecycleState.PAUSED -> "Paused · ${progress.phase.label}"
+                        ScanLifecycleState.CANCELLING -> "Cancelling scan..."
+                        ScanLifecycleState.CANCELLED -> "Scan cancelled · Partial results kept"
+                        else -> progress.phase.label
+                    }
+                    updateTask(taskId) { task ->
+                        task.copy(
+                            status = when (progress.state) {
+                                ScanLifecycleState.PAUSED -> OperationStatus.PAUSED
+                                ScanLifecycleState.CANCELLED -> OperationStatus.CANCELLED
+                                ScanLifecycleState.COMPLETED, ScanLifecycleState.PARTIALLY_COMPLETED -> OperationStatus.COMPLETED
+                                ScanLifecycleState.FAILED -> OperationStatus.FAILED
+                                else -> OperationStatus.RUNNING
+                            },
+                            progress = progress.progressFraction ?: task.progress,
+                            processedBytes = progress.bytesAnalyzed,
+                            totalBytes = breakdown.usedBytes.coerceAtLeast(progress.bytesAnalyzed),
+                            currentItem = progress.currentFolder.ifBlank { "${progress.filesDiscovered} files" },
+                        )
+                    }
                     if (findings.folderSizes.isNotEmpty() && (_xRayPath.value.isEmpty() || _xRayPath.value == defaultRoot || activeScope.isNotEmpty())) {
                         _xRayPath.value = defaultRoot
                         _xRayNodes.value = findings.folderSizes
@@ -761,15 +872,87 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
                 _storageBreakdown.value = finalBreakdown
                 _analyzerFindings.value = finalFindings
                 _cleanupCandidates.value = analyzerEngine.buildSmartCleanupCandidates(finalFindings)
+                updateTask(taskId) {
+                    it.copy(
+                        status = if (control.cancelled.get()) OperationStatus.CANCELLED else OperationStatus.COMPLETED,
+                        progress = if (control.cancelled.get()) it.progress else 1f,
+                        completedAt = System.currentTimeMillis(),
+                    )
+                }
                 if (_xRayPath.value.isEmpty() || _xRayPath.value == defaultRoot || activeScope.isNotEmpty()) {
                     _xRayPath.value = defaultRoot
                     _xRayNodes.value = finalFindings.folderSizes
                 } else {
                     loadXRayFolder(_xRayPath.value)
                 }
+                syncWidgetsNow(forceMonitor = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _scanProgress.update {
+                    it.copy(state = ScanLifecycleState.CANCELLED, isMinimized = false)
+                }
+                _analysisStatusLabel.value = "Scan cancelled"
+                updateTask(taskId) { it.copy(status = OperationStatus.CANCELLED, completedAt = System.currentTimeMillis()) }
+            } catch (e: Exception) {
+                _scanProgress.update {
+                    it.copy(state = ScanLifecycleState.FAILED, errorMessage = e.message ?: "Scan failed")
+                }
+                _analysisStatusLabel.value = "Scan failed: ${e.message ?: "Unknown error"}"
+                updateTask(taskId) {
+                    it.copy(status = OperationStatus.FAILED, errorMessage = e.message, completedAt = System.currentTimeMillis())
+                }
             } finally {
                 _analyzerFindings.update { if (it.isScanning) it.copy(isScanning = false) else it }
+                if (activeScanControl === control) activeScanControl = null
             }
+        }
+    }
+
+    fun pauseStorageScan() {
+        val ctrl = activeScanControl ?: return
+        ctrl.pause()
+        _scanProgress.update { it.copy(state = ScanLifecycleState.PAUSED) }
+        _analysisStatusLabel.value = "Scan paused"
+        activeScanTaskId?.let { id -> updateTask(id) { it.copy(status = OperationStatus.PAUSED) } }
+    }
+
+    fun resumeStorageScan() {
+        val ctrl = activeScanControl ?: return
+        ctrl.resume()
+        _scanProgress.update { it.copy(state = ScanLifecycleState.SCANNING) }
+        _analysisStatusLabel.value = _scanProgress.value.phase.label
+        activeScanTaskId?.let { id -> updateTask(id) { it.copy(status = OperationStatus.RUNNING) } }
+    }
+
+    fun cancelStorageScan() {
+        val ctrl = activeScanControl
+        if (ctrl == null) {
+            _analyzerFindings.update { it.copy(isScanning = false) }
+            _scanProgress.update { it.copy(state = ScanLifecycleState.CANCELLED) }
+            _analysisStatusLabel.value = "Scan cancelled"
+            return
+        }
+        _scanProgress.update { it.copy(state = ScanLifecycleState.CANCELLING) }
+        _analysisStatusLabel.value = "Cancelling scan..."
+        ctrl.cancel()
+        analysisJob?.cancel()
+    }
+
+    fun toggleMinimizeStorageScan() {
+        _scanProgress.update { it.copy(isMinimized = !it.isMinimized) }
+    }
+
+    fun clearAnalyzerCache() {
+        cancelStorageScan()
+        _analyzerFindings.value = AnalyzerFindings()
+        _cleanupCandidates.value = emptyList()
+        _scanProgress.value = StorageScanProgress()
+        _analysisStatusLabel.value = "Cache cleared · Ready to scan"
+        syncWidgetsNow()
+    }
+
+    fun markAnalyzerCacheStale() {
+        if (_analyzerFindings.value.lastScannedAt > 0L) {
+            _analyzerFindings.update { it.copy(isPartial = true) }
         }
     }
 
@@ -1360,6 +1543,49 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun importFolderToVault(folderPath: String, deleteOriginal: Boolean) {
+        val state = _vaultState.value
+        val space = currentVaultSpace()
+        val dek = activeVaultDek
+        if (!state.isUnlocked || space == null || dek == null) {
+            _statusMessage.value = "Unlock the Private Vault first"
+            return
+        }
+        val dir = File(folderPath)
+        if (!dir.exists() || !dir.isDirectory || !dir.canRead()) {
+            _statusMessage.value = "Selected folder is not readable"
+            return
+        }
+        viewModelScope.launch {
+            _vaultState.update { it.copy(isProcessing = true, lastUnlockedAt = System.currentTimeMillis()) }
+            val targetFolder = dir.name.ifBlank { state.currentFolder }
+            vaultEngine.createVaultFolder(space, dek, targetFolder)
+            var success = 0
+            val files = withContext(Dispatchers.IO) {
+                dir.walkTopDown().filter { it.isFile && it.canRead() }.toList()
+            }
+            for (f in files) {
+                val res = vaultEngine.importAndEncryptWithDek(space, f, dek, deleteOriginal, targetFolder)
+                if (res.isSuccess) success++
+            }
+            if (deleteOriginal && success == files.size) {
+                withContext(Dispatchers.IO) { dir.deleteRecursively() }
+            }
+            val snap = vaultEngine.getSnapshot(space, dek)
+            _vaultState.update {
+                it.copy(
+                    items = snap.items,
+                    folders = snap.folders,
+                    currentFolder = targetFolder,
+                    isProcessing = false,
+                    lastUnlockedAt = System.currentTimeMillis(),
+                )
+            }
+            _statusMessage.value = "Encrypted $success file(s) from '${dir.name}' into Private Vault"
+            if (deleteOriginal) loadActiveTab()
+        }
+    }
+
     suspend fun decryptVaultPreviewFile(item: VaultItem): Result<File> {
         val space = currentVaultSpace() ?: return Result.failure(IllegalStateException("Vault locked"))
         val dek = activeVaultDek ?: return Result.failure(IllegalStateException("Vault locked"))
@@ -1753,6 +1979,10 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
 
     // Operation Queue Controls
     fun togglePauseTask(taskId: String) {
+        if (taskId == activeScanTaskId) {
+            if (_scanProgress.value.state == ScanLifecycleState.PAUSED) resumeStorageScan() else pauseStorageScan()
+            return
+        }
         val flag = taskPauseFlags[taskId] ?: return
         val next = !flag.get()
         flag.set(next)
@@ -1762,6 +1992,10 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun cancelTask(taskId: String) {
+        if (taskId == activeScanTaskId) {
+            cancelStorageScan()
+            return
+        }
         taskCancelFlags[taskId]?.set(true)
         taskJobs[taskId]?.cancel()
         updateTask(taskId) {
@@ -1778,7 +2012,140 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun updateTask(id: String, transform: (OperationTask) -> OperationTask) {
-        _operations.update { list -> list.map { if (it.id == id) transform(it) else it } }
+        val now = android.os.SystemClock.uptimeMillis()
+        _operations.update { list ->
+            var changed = false
+            val next = list.map { task ->
+                if (task.id != id) {
+                    task
+                } else {
+                    val updated = transform(task)
+                    val isRunningProgress = task.status == OperationStatus.RUNNING &&
+                        updated.status == OperationStatus.RUNNING &&
+                        updated.progress < 1f
+                    val last = lastProgressEmitMs[id] ?: 0L
+                    if (isRunningProgress && (now - last) < 120L) {
+                        task
+                    } else {
+                        lastProgressEmitMs[id] = now
+                        changed = true
+                        updated
+                    }
+                }
+            }
+            if (changed) next else list
+        }
+        com.example.widgets.WidgetUpdateCoordinator.refreshOperationsThrottled(getApplication(), force = false)
+    }
+
+    fun syncWidgetsNow(forceMonitor: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val prefs = preferences.value
+            val b = _storageBreakdown.value
+            val findings = _analyzerFindings.value
+            val candidates = _cleanupCandidates.value
+            val ops = _operations.value
+
+            widgetStore.saveAppThemeMode(prefs.themeMode)
+
+            val recentEntries = prefs.recentFiles
+                .asSequence()
+                .filter { !com.example.widgets.WidgetCatalog.isVaultRestricted(it) }
+                .mapNotNull { path ->
+                    val f = File(path)
+                    if (!f.exists()) null
+                    else {
+                        val ext = f.extension.lowercase()
+                        val cat = when (ext) {
+                            "jpg", "jpeg", "png", "webp", "gif", "heic" -> "IMAGES"
+                            "mp4", "mkv", "mov", "avi", "webm" -> "VIDEOS"
+                            "mp3", "wav", "flac", "aac", "ogg", "m4a" -> "AUDIO"
+                            "zip", "7z", "tar", "gz", "bz2", "xz", "rar" -> "ARCHIVES"
+                            "apk" -> "APKS"
+                            "pdf", "doc", "docx", "txt", "md", "csv", "xls", "xlsx", "ppt", "pptx" -> "DOCUMENTS"
+                            else -> "OTHER"
+                        }
+                        com.example.widgets.WidgetFileEntry(
+                            path = f.absolutePath,
+                            name = f.name,
+                            sizeBytes = if (f.isFile) f.length() else 0L,
+                            lastModified = f.lastModified(),
+                            isDirectory = f.isDirectory,
+                            category = cat,
+                            extension = ext,
+                        )
+                    }
+                }
+                .take(20)
+                .toList()
+
+            val bookmarkEntries = (prefs.bookmarks + prefs.favourites)
+                .asSequence()
+                .distinct()
+                .filter { !com.example.widgets.WidgetCatalog.isVaultRestricted(it) }
+                .mapNotNull { p ->
+                    val f = File(p)
+                    if (f.exists() && f.isDirectory) {
+                        com.example.widgets.PinnedFolderEntry(f.name.ifEmpty { p }, f.absolutePath)
+                    } else null
+                }
+                .take(12)
+                .toList()
+
+            val cleanupCats = buildList {
+                val dupBytes = findings.duplicateGroups.sumOf { grp -> grp.files.drop(1).sumOf { it.sizeBytes } }
+                if (dupBytes > 0L) add("Duplicates" to dupBytes)
+                val largeBytes = findings.largeFiles.sumOf { it.sizeBytes }
+                if (largeBytes > 0L) add("Large Files" to largeBytes)
+                val tempBytes = candidates.sumOf { it.item.sizeBytes }
+                if (tempBytes > 0L) add("Temp/Cache" to tempBytes)
+            }
+            val totalSavings = cleanupCats.sumOf { it.second }
+
+            val opEntries = ops.take(6).map { op ->
+                val isVault = op.title.contains("Vault", ignoreCase = true) ||
+                    op.currentItem.contains(".filenode_vault", ignoreCase = true)
+                com.example.widgets.WidgetOperationEntry(
+                    id = op.id,
+                    title = if (isVault) "Private Operation" else op.title,
+                    typeLabel = op.type.label,
+                    status = op.status.name,
+                    progress = op.progress,
+                    processedBytes = if (isVault) 0L else op.processedBytes,
+                    totalBytes = if (isVault) 0L else op.totalBytes,
+                    currentItem = if (isVault) "Protected" else op.currentItem,
+                    canPause = op.canPause,
+                    canCancel = op.canCancel,
+                    isVaultSensitive = isVault,
+                )
+            }
+
+            val existingSnap = widgetStore.loadSnapshot()
+            val usedPct = if (b.totalBytes > 0L) ((b.usedBytes * 100L) / b.totalBytes).toInt().coerceIn(0, 100) else 0
+            widgetStore.saveSnapshot(
+                existingSnap.copy(
+                    hasStoragePermission = _hasAllFilesAccess.value,
+                    totalBytes = b.totalBytes,
+                    usedBytes = b.usedBytes,
+                    freeBytes = b.freeBytes,
+                    usedPercent = usedPct,
+                    storageLabel = "Internal Storage",
+                    storageUpdatedAt = System.currentTimeMillis(),
+                    cleanupSavingsBytes = totalSavings,
+                    cleanupLastScanAt = findings.lastScannedAt,
+                    cleanupCategories = cleanupCats,
+                    recentItems = recentEntries,
+                    bookmarkedFolders = bookmarkEntries,
+                    operations = opEntries,
+                )
+            )
+            if (forceMonitor) {
+                com.example.widgets.WidgetUpdateCoordinator.refreshOperationsThrottled(ctx, force = true)
+            } else {
+                com.example.widgets.WidgetUpdateCoordinator.refreshAllInstalledWidgets(ctx)
+            }
+        }
     }
 
     fun launchIntentSafely(intent: Intent?) {
@@ -1797,7 +2164,16 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
     }
 
     // Preference shortcuts
-    fun setThemeMode(mode: AppThemeMode) = viewModelScope.launch { prefsRepo.setThemeMode(mode) }
+    fun setThemeMode(mode: AppThemeMode) = viewModelScope.launch {
+        prefsRepo.setThemeMode(mode)
+        widgetStore.saveAppThemeMode(mode)
+        com.example.widgets.WidgetUpdateCoordinator.refreshAllInstalledWidgets(getApplication())
+    }
+    fun setDefaultScanMode(mode: ScanMode) = viewModelScope.launch { prefsRepo.setDefaultScanMode(mode) }
+    fun setScanIntensity(intensity: ScanIntensity) = viewModelScope.launch { prefsRepo.setScanIntensity(intensity) }
+    fun setScanLargeThresholdMb(mb: Int) = viewModelScope.launch { prefsRepo.setScanLargeThresholdMb(mb) }
+    fun setScanOldAgeDays(days: Int) = viewModelScope.launch { prefsRepo.setScanOldAgeDays(days) }
+    fun setScanExcludedFolders(paths: Set<String>) = viewModelScope.launch { prefsRepo.setScanExcludedFolders(paths) }
     fun setAccentIndex(idx: Int) = viewModelScope.launch { prefsRepo.setAccentIndex(idx) }
     fun setMotionPreset(preset: MotionPreset) = viewModelScope.launch { prefsRepo.setMotionPreset(preset) }
     fun setAnimationSpeedScale(scale: Float) = viewModelScope.launch { prefsRepo.setAnimationSpeedScale(scale) }
@@ -1811,11 +2187,20 @@ class FileNodeViewModel(application: Application) : AndroidViewModel(application
         prefsRepo.updateBoolean(key, value)
         if (key == "show_hidden") loadActiveTab()
     }
-    fun toggleBookmark(path: String) = viewModelScope.launch { prefsRepo.toggleBookmark(path) }
-    fun toggleFavourite(path: String) = viewModelScope.launch { prefsRepo.toggleFavourite(path) }
+    fun toggleBookmark(path: String) = viewModelScope.launch {
+        prefsRepo.toggleBookmark(path)
+        syncWidgetsNow()
+    }
+    fun toggleFavourite(path: String) = viewModelScope.launch {
+        prefsRepo.toggleFavourite(path)
+        syncWidgetsNow()
+    }
     fun recordRecentFile(path: String) {
         if (path.contains("vault_preview") || path.contains(".filenode_vault")) return
-        viewModelScope.launch { prefsRepo.addRecentFile(path) }
+        viewModelScope.launch {
+            prefsRepo.addRecentFile(path)
+            syncWidgetsNow()
+        }
     }
     fun togglePinnedTool(id: String) = viewModelScope.launch { prefsRepo.togglePinnedTool(id) }
     fun toggleHiddenTool(id: String) = viewModelScope.launch { prefsRepo.toggleHiddenTool(id) }
