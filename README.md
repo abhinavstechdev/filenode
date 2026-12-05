@@ -6,6 +6,14 @@ FileNode combines industrial dot-matrix aesthetics and precision mechanical moti
 
 ---
 
+## Screenshots
+
+| Home Dashboard | File Explorer | Tools | Storage Analyzer |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/screen-home.png" alt="FileNode Home Dashboard" width="210" /> | <img src="docs/screenshots/screen-files.png" alt="FileNode File Explorer" width="210" /> | <img src="docs/screenshots/screen-tools.png" alt="FileNode Tools" width="210" /> | <img src="docs/screenshots/screen-analyzer.png" alt="FileNode Storage Analyzer" width="210" /> |
+
+---
+
 ## Features
 
 ### Home Dashboard & Motion Design System
