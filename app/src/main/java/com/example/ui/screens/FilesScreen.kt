@@ -1,0 +1,1242 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.FileCopy
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.data.model.FileCategory
+import com.example.data.model.FileNodeItem
+import com.example.data.model.ListDensity
+import com.example.data.model.SortField
+import com.example.data.model.ViewMode
+import com.example.ui.FileNodeViewModel
+import com.example.ui.components.iconForFile
+import com.example.ui.theme.LocalFileNodePalette
+import com.example.util.FormatUtils
+import java.io.File
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun FilesScreen(
+    viewModel: FileNodeViewModel,
+    onOpenSearch: () -> Unit,
+    onOpenFileViewer: (String) -> Unit,
+    onOpenFileInspector: (String) -> Unit,
+    onOpenArchiveBrowser: (String) -> Unit,
+    onOpenCreateArchive: (List<String>) -> Unit,
+    onOpenBatchRename: (List<String>) -> Unit,
+    onOpenRecycleBin: () -> Unit,
+    onOpenWorkspaceManager: () -> Unit,
+    onRequestAllFilesPermission: () -> Unit,
+    onRequestSafTreePicker: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalFileNodePalette.current
+    val context = LocalContext.current
+    val tabs by viewModel.tabs.collectAsStateWithLifecycle()
+    val activeIdx by viewModel.activeTabIndex.collectAsStateWithLifecycle()
+    val activeTab = tabs.getOrNull(activeIdx)
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+    val selectedPaths by viewModel.selectedPaths.collectAsStateWithLifecycle()
+    val clipboard by viewModel.clipboard.collectAsStateWithLifecycle()
+    val volumes by viewModel.storageVolumes.collectAsStateWithLifecycle()
+    val hasAllAccess by viewModel.hasAllFilesAccess.collectAsStateWithLifecycle()
+    val secondaryPath by viewModel.secondaryPanePath.collectAsStateWithLifecycle()
+    val secondaryItems by viewModel.secondaryPaneItems.collectAsStateWithLifecycle()
+
+    var showLocationsSheet by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var contextItem by remember { mutableStateOf<FileNodeItem?>(null) }
+    var renameTarget by remember { mutableStateOf<FileNodeItem?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deleteConfirmPaths by remember { mutableStateOf<List<String>?>(null) }
+    var deletePermanent by remember { mutableStateOf(false) }
+    var newFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var hideWarningTarget by remember { mutableStateOf<FileNodeItem?>(null) }
+
+    BackHandler(enabled = selectedPaths.isNotEmpty() || (activeTab != null && File(activeTab.path).parentFile?.canRead() == true)) {
+        if (selectedPaths.isNotEmpty()) {
+            viewModel.clearSelection()
+        } else {
+            viewModel.navigateUp()
+        }
+    }
+
+    val currentPath = activeTab?.path ?: viewModel.defaultAccessibleRoot()
+    val currentItems = activeTab?.items ?: emptyList()
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.primaryBg)
+    ) {
+        // Explorer Header or Contextual Selection Bar
+        if (selectedPaths.isNotEmpty()) {
+            val selectedSize = currentItems.filter { it.path in selectedPaths }.sumOf { it.sizeBytes }
+            Surface(
+                color = palette.darkSurface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { viewModel.clearSelection() }) {
+                            Icon(Icons.Outlined.Close, "Clear selection", tint = palette.onDarkSurface)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${selectedPaths.size} selected",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.onDarkSurface,
+                            )
+                            Text(
+                                text = FormatUtils.formatBytes(selectedSize),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.onDarkSurfaceSecondary,
+                            )
+                        }
+                        IconButton(onClick = { viewModel.selectAllInActiveTab() }) {
+                            Icon(Icons.Outlined.SelectAll, "Select all", tint = palette.onDarkSurface)
+                        }
+                        IconButton(onClick = { viewModel.invertSelectionInActiveTab() }) {
+                            Icon(Icons.Outlined.CheckBox, "Invert selection", tint = palette.onDarkSurface)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        SelectionActionChip("Copy", Icons.Outlined.ContentCopy) {
+                            viewModel.copyToClipboard(selectedPaths.toList(), isCut = false)
+                        }
+                        SelectionActionChip("Move", Icons.Outlined.ContentCut) {
+                            viewModel.copyToClipboard(selectedPaths.toList(), isCut = true)
+                        }
+                        SelectionActionChip("Compress", Icons.Outlined.Archive) {
+                            val list = selectedPaths.toList()
+                            viewModel.clearSelection()
+                            onOpenCreateArchive(list)
+                        }
+                        SelectionActionChip("Rename", Icons.Outlined.DriveFileRenameOutline) {
+                            val list = selectedPaths.toList()
+                            viewModel.clearSelection()
+                            onOpenBatchRename(list)
+                        }
+                        SelectionActionChip("Vault", Icons.Outlined.Lock) {
+                            viewModel.importToVault(selectedPaths.toList(), deleteOriginal = false)
+                            viewModel.clearSelection()
+                        }
+                        SelectionActionChip("Share", Icons.Outlined.Share) {
+                            viewModel.launchIntentSafely(viewModel.fileEngine.buildShareIntent(selectedPaths.toList()))
+                        }
+                        SelectionActionChip("Delete", Icons.Outlined.DeleteOutline) {
+                            deleteConfirmPaths = selectedPaths.toList()
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = { showLocationsSheet = true },
+                    modifier = Modifier.testTag("files_locations_button"),
+                ) {
+                    Icon(Icons.Outlined.Menu, "Storage locations", tint = palette.primaryText)
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { showLocationsSheet = true }
+                        .padding(horizontal = 4.dp),
+                ) {
+                    Text(
+                        text = "Files",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = palette.primaryText,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = activeTab?.title ?: "Storage",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.secondaryText,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+                if (clipboard.paths.isNotEmpty()) {
+                    IconButton(
+                        onClick = { viewModel.pasteClipboard(currentPath) },
+                        modifier = Modifier.testTag("files_paste_button"),
+                    ) {
+                        Icon(Icons.Outlined.ContentPaste, "Paste", tint = palette.accent)
+                    }
+                }
+                IconButton(onClick = onOpenSearch, modifier = Modifier.testTag("files_search_button")) {
+                    Icon(Icons.Outlined.Search, "Search", tint = palette.primaryText)
+                }
+                Box {
+                    IconButton(onClick = { showOverflowMenu = true }, modifier = Modifier.testTag("files_overflow_button")) {
+                        Icon(Icons.Outlined.MoreVert, "More", tint = palette.primaryText)
+                    }
+                    DropdownMenu(
+                        expanded = showOverflowMenu,
+                        onDismissRequest = { showOverflowMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("New Folder") },
+                            leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, null) },
+                            onClick = { showOverflowMenu = false; newFolderDialog = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("New Tab") },
+                            leadingIcon = { Icon(Icons.Outlined.Add, null) },
+                            onClick = { showOverflowMenu = false; viewModel.addNewTab(currentPath) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (prefs.viewMode == ViewMode.DUAL_PANEL) "Single Panel" else "Dual Panel") },
+                            onClick = {
+                                showOverflowMenu = false
+                                viewModel.setViewMode(
+                                    if (prefs.viewMode == ViewMode.DUAL_PANEL) ViewMode.STANDARD_LIST else ViewMode.DUAL_PANEL
+                                )
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Grid / List Toggle") },
+                            onClick = {
+                                showOverflowMenu = false
+                                viewModel.setViewMode(
+                                    if (prefs.viewMode == ViewMode.GRID) ViewMode.STANDARD_LIST else ViewMode.GRID
+                                )
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Sort: ${prefs.sortField.label} (${if (prefs.sortAscending) "Asc" else "Desc"})") },
+                            onClick = {
+                                showOverflowMenu = false
+                                val nextField = SortField.entries[(prefs.sortField.ordinal + 1) % SortField.entries.size]
+                                viewModel.setSort(nextField, prefs.sortAscending)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (prefs.showHiddenFiles) "Hide Dotfiles" else "Show Dotfiles") },
+                            onClick = {
+                                showOverflowMenu = false
+                                viewModel.updateBooleanPref("show_hidden", !prefs.showHiddenFiles)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Workspaces & Tabs") },
+                            onClick = { showOverflowMenu = false; onOpenWorkspaceManager() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Recycle Bin") },
+                            onClick = { showOverflowMenu = false; onOpenRecycleBin() },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Folder Tabs Bar if > 1 tab
+        if (tabs.size > 1) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemsIndexed(tabs) { idx, tab ->
+                    val selected = idx == activeIdx
+                    Surface(
+                        color = if (selected) palette.activeChipBg else palette.cardBg,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { viewModel.switchTab(idx) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = tab.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) palette.activeChipText else palette.primaryText,
+                            )
+                            if (tabs.size > 1) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Close tab",
+                                    tint = if (selected) palette.activeChipText else palette.secondaryText,
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clickable { viewModel.closeTab(idx) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Breadcrumb Navigation
+        val pathSegments = remember(currentPath) { buildBreadcrumbs(currentPath) }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            pathSegments.forEachIndexed { idx, (label, segPath) ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (idx == pathSegments.lastIndex) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (idx == pathSegments.lastIndex) palette.primaryText else palette.secondaryText,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { viewModel.navigateToPath(segPath) }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+                if (idx < pathSegments.lastIndex) {
+                    Icon(
+                        imageVector = Icons.Outlined.ChevronRight,
+                        contentDescription = null,
+                        tint = palette.secondaryText,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
+
+        // Category Filter Chips
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(FileCategory.entries) { cat ->
+                val isSelected = cat == selectedCategory
+                Surface(
+                    color = if (isSelected) palette.activeChipBg else palette.cardBg,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { viewModel.selectCategory(cat) }
+                        .testTag("filter_chip_${cat.name.lowercase()}"),
+                ) {
+                    Text(
+                        text = cat.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (isSelected) palette.activeChipText else palette.primaryText,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
+            }
+        }
+
+        // Permission restriction notice if needed
+        if (!hasAllAccess) {
+            Surface(
+                color = palette.secondaryBg,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Scoped mode: grant All Files Access or pick a folder.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onRequestAllFilesPermission) {
+                        Text("Settings", color = palette.accent)
+                    }
+                    TextButton(onClick = onRequestSafTreePicker) {
+                        Text("Pick Folder", color = palette.primaryText)
+                    }
+                }
+            }
+        }
+
+        // Main File Area (Dual Panel, Grid, or Swiss List)
+        Box(modifier = Modifier.weight(1f)) {
+            if (activeTab?.isLoading == true) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        LinearProgressIndicator(
+                            color = palette.accent,
+                            trackColor = palette.divider,
+                            modifier = Modifier.width(140.dp),
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("Reading directory...", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                    }
+                }
+            } else if (activeTab?.error != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(Icons.Outlined.Lock, null, tint = palette.accent, modifier = Modifier.size(36.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Access Restricted",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.primaryText,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = activeTab.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!hasAllAccess) {
+                            TextButton(onClick = onRequestAllFilesPermission) {
+                                Text("Grant Permission", color = palette.accent)
+                            }
+                        } else {
+                            TextButton(onClick = { viewModel.navigateUp() }) {
+                                Text("Go Back", color = palette.accent)
+                            }
+                        }
+                        TextButton(onClick = onRequestSafTreePicker) {
+                            Text("Pick Folder (SAF)", color = palette.primaryText)
+                        }
+                        val ownAppData = context.getExternalFilesDir(null)?.parentFile
+                        if (currentPath.contains("/Android/data") && ownAppData != null && ownAppData.canRead()) {
+                            TextButton(onClick = { viewModel.navigateToPath(ownAppData.absolutePath) }) {
+                                Text("FileNode Data")
+                            }
+                        } else {
+                            TextButton(onClick = { viewModel.navigateToPath(viewModel.fileEngine.getAppWorkspaceDir().absolutePath) }) {
+                                Text("Workspace")
+                            }
+                        }
+                    }
+                }
+            } else if (currentItems.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(Icons.Outlined.Folder, null, tint = palette.secondaryText, modifier = Modifier.size(38.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("No files in this view", style = MaterialTheme.typography.titleMedium, color = palette.primaryText)
+                    Text(
+                        text = "Create a folder or adjust your category filter.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(onClick = { newFolderDialog = true }) {
+                        Text("Create Folder", color = palette.accent)
+                    }
+                }
+            } else if (prefs.viewMode == ViewMode.DUAL_PANEL) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        items(currentItems, key = { it.path }) { item ->
+                            FileListRow(
+                                item = item,
+                                density = ListDensity.COMPACT,
+                                showThumbnails = prefs.showThumbnails,
+                                showExtensions = prefs.showExtensions,
+                                isSelected = item.path in selectedPaths,
+                                onClick = {
+                                    if (item.isDirectory) viewModel.navigateToPath(item.path)
+                                    else openFileOrArchive(item, viewModel, onOpenFileViewer, onOpenArchiveBrowser)
+                                },
+                                onLongClick = { viewModel.toggleSelection(item.path) },
+                                onMoreClick = { contextItem = item },
+                            )
+                            HorizontalDivider(color = palette.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 12.dp))
+                        }
+                    }
+                    Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(palette.divider))
+                    Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(palette.secondaryBg)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    File(secondaryPath).parentFile?.takeIf { it.canRead() }
+                                        ?.let { viewModel.navigateSecondaryPane(it.absolutePath) }
+                                },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Up", tint = palette.primaryText, modifier = Modifier.size(16.dp))
+                            }
+                            Text(
+                                text = File(secondaryPath).name.ifEmpty { "Pane 2" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.primaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        LazyColumn(modifier = Modifier.weight(1f)) {
+                            items(secondaryItems, key = { it.path }) { item ->
+                                FileListRow(
+                                    item = item,
+                                    density = ListDensity.COMPACT,
+                                    showThumbnails = false,
+                                    showExtensions = prefs.showExtensions,
+                                    isSelected = false,
+                                    onClick = {
+                                        if (item.isDirectory) viewModel.navigateSecondaryPane(item.path)
+                                        else openFileOrArchive(item, viewModel, onOpenFileViewer, onOpenArchiveBrowser)
+                                    },
+                                    onLongClick = {},
+                                    onMoreClick = { contextItem = item },
+                                )
+                                HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
+                            }
+                        }
+                    }
+                }
+            } else if (prefs.viewMode == ViewMode.GRID || prefs.viewMode == ViewMode.LARGE_GRID) {
+                val cols = if (prefs.viewMode == ViewMode.LARGE_GRID) 2 else 3
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(cols),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(currentItems, key = { it.path }) { item ->
+                        val selected = item.path in selectedPaths
+                        Surface(
+                            color = if (selected) palette.darkSurface else palette.cardBg,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .combinedClickable(
+                                    onClick = {
+                                        if (selectedPaths.isNotEmpty()) viewModel.toggleSelection(item.path)
+                                        else if (item.isDirectory) viewModel.navigateToPath(item.path)
+                                        else openFileOrArchive(item, viewModel, onOpenFileViewer, onOpenArchiveBrowser)
+                                    },
+                                    onLongClick = { viewModel.toggleSelection(item.path) },
+                                ),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                if (prefs.showThumbnails && item.category == FileCategory.IMAGES && !item.isDirectory) {
+                                    AsyncImage(
+                                        model = File(item.path),
+                                        contentDescription = item.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(if (cols == 2) 84.dp else 56.dp)
+                                            .clip(RoundedCornerShape(10.dp)),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = iconForFile(item.isDirectory, item.category, item.extension),
+                                        contentDescription = item.name,
+                                        tint = if (selected) palette.onDarkSurface else palette.primaryText,
+                                        modifier = Modifier.size(34.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = displayFileName(item, prefs.showExtensions),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = if (selected) palette.onDarkSurface else palette.primaryText,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                ) {
+                    itemsIndexed(currentItems, key = { _, item -> item.path }) { idx, item ->
+                        FileListRow(
+                            item = item,
+                            density = prefs.listDensity,
+                            showThumbnails = prefs.showThumbnails,
+                            showExtensions = prefs.showExtensions,
+                            isSelected = item.path in selectedPaths,
+                            onClick = {
+                                if (selectedPaths.isNotEmpty()) {
+                                    viewModel.toggleSelection(item.path)
+                                } else if (item.isDirectory) {
+                                    viewModel.navigateToPath(item.path)
+                                } else {
+                                    openFileOrArchive(item, viewModel, onOpenFileViewer, onOpenArchiveBrowser)
+                                }
+                            },
+                            onLongClick = { viewModel.toggleSelection(item.path) },
+                            onMoreClick = { contextItem = item },
+                        )
+                        if (idx < currentItems.lastIndex) {
+                            HorizontalDivider(
+                                color = palette.divider,
+                                thickness = 0.6.dp,
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Storage Footer Card matching Reference Screen 2
+        if (prefs.showStorageFooter) {
+            val primaryVol = volumes.firstOrNull { currentPath.startsWith(it.path) } ?: volumes.firstOrNull()
+            if (primaryVol != null) {
+                Surface(
+                    color = palette.cardBg,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Storage,
+                                contentDescription = null,
+                                tint = palette.primaryText,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = primaryVol.name,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.primaryText,
+                                )
+                                Text(
+                                    text = "${FormatUtils.formatBytes(primaryVol.usedBytes)} / ${FormatUtils.formatBytes(primaryVol.totalBytes)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.secondaryText,
+                                )
+                            }
+                            Text(
+                                text = "${primaryVol.usedPercent}%",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = palette.primaryText,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            progress = { (primaryVol.usedPercent / 100f).coerceIn(0f, 1f) },
+                            color = palette.darkSurface,
+                            trackColor = palette.divider,
+                            strokeCap = StrokeCap.Round,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // File Context Bottom Sheet
+    if (contextItem != null) {
+        val item = contextItem!!
+        ModalBottomSheet(
+            onDismissRequest = { contextItem = null },
+            containerColor = palette.secondaryBg,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = palette.primaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (item.isDirectory) "${item.childCount} items · ${FormatUtils.formatFullDateTime(item.lastModified)}"
+                    else "${FormatUtils.formatBytes(item.sizeBytes)} · ${FormatUtils.formatFullDateTime(item.lastModified)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryText,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = palette.divider)
+
+                ContextSheetAction("Open", Icons.Outlined.OpenInNew) {
+                    contextItem = null
+                    if (item.isDirectory) viewModel.navigateToPath(item.path)
+                    else openFileOrArchive(item, viewModel, onOpenFileViewer, onOpenArchiveBrowser)
+                }
+                if (!item.isDirectory) {
+                    ContextSheetAction("Open with External App", Icons.Outlined.OpenInNew) {
+                        contextItem = null
+                        viewModel.launchIntentSafely(viewModel.fileEngine.buildOpenWithIntent(item.path))
+                    }
+                }
+                ContextSheetAction("Copy", Icons.Outlined.ContentCopy) {
+                    contextItem = null
+                    viewModel.copyToClipboard(listOf(item.path), isCut = false)
+                }
+                ContextSheetAction("Move", Icons.Outlined.ContentCut) {
+                    contextItem = null
+                    viewModel.copyToClipboard(listOf(item.path), isCut = true)
+                }
+                ContextSheetAction("Rename", Icons.Outlined.DriveFileRenameOutline) {
+                    renameTarget = item
+                    renameText = item.name
+                    contextItem = null
+                }
+                ContextSheetAction("Duplicate", Icons.Outlined.FileCopy) {
+                    contextItem = null
+                    viewModel.duplicateItem(item.path)
+                }
+                ContextSheetAction("Compress", Icons.Outlined.Archive) {
+                    contextItem = null
+                    onOpenCreateArchive(listOf(item.path))
+                }
+                ContextSheetAction(if (item.isHidden) "Unhide" else "Hide", Icons.Outlined.VisibilityOff) {
+                    contextItem = null
+                    if (prefs.safetyMode && item.isSystemImportant) {
+                        hideWarningTarget = item
+                    } else {
+                        viewModel.toggleHideItem(item.path)
+                    }
+                }
+                if (!item.isDirectory) {
+                    ContextSheetAction("Move to Vault", Icons.Outlined.Lock) {
+                        contextItem = null
+                        viewModel.importToVault(listOf(item.path), deleteOriginal = true)
+                    }
+                }
+                ContextSheetAction(
+                    if (item.path in prefs.favourites) "Remove from Favourites" else "Add to Favourites",
+                    Icons.Outlined.StarBorder,
+                ) {
+                    contextItem = null
+                    viewModel.toggleFavourite(item.path)
+                }
+                if (item.isDirectory) {
+                    ContextSheetAction(
+                        if (item.path in prefs.bookmarks) "Remove Bookmark" else "Bookmark Folder",
+                        Icons.Outlined.BookmarkBorder,
+                    ) {
+                        contextItem = null
+                        viewModel.toggleBookmark(item.path)
+                    }
+                }
+                if (!item.isDirectory) {
+                    ContextSheetAction("Share", Icons.Outlined.Share) {
+                        contextItem = null
+                        viewModel.launchIntentSafely(viewModel.fileEngine.buildShareIntent(listOf(item.path)))
+                    }
+                }
+                ContextSheetAction("Properties & Inspector", Icons.Outlined.Info) {
+                    contextItem = null
+                    onOpenFileInspector(item.path)
+                }
+                ContextSheetAction("Delete", Icons.Outlined.DeleteOutline, isDestructive = true) {
+                    contextItem = null
+                    deleteConfirmPaths = listOf(item.path)
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // Storage Locations Bottom Sheet
+    if (showLocationsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showLocationsSheet = false },
+            containerColor = palette.secondaryBg,
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                Text("Storage Locations", style = MaterialTheme.typography.titleLarge, color = palette.primaryText)
+                Spacer(modifier = Modifier.height(12.dp))
+                volumes.forEach { vol ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                showLocationsSheet = false
+                                viewModel.navigateToPath(vol.path)
+                            }
+                            .padding(vertical = 10.dp, horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Outlined.Storage, null, tint = palette.primaryText)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(vol.name, style = MaterialTheme.typography.titleSmall, color = palette.primaryText)
+                            Text(
+                                "${FormatUtils.formatBytes(vol.usedBytes)} / ${FormatUtils.formatBytes(vol.totalBytes)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryText,
+                            )
+                        }
+                        if (!vol.isAccessible) {
+                            Text("Restricted", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                        }
+                    }
+                }
+                val root = viewModel.fileEngine.getPrimaryStorageRoot().absolutePath
+                val quickDirs = listOf("Download", "Documents", "Pictures", "Movies", "Music", "DCIM")
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = palette.divider)
+                Text("Quick Folders", style = MaterialTheme.typography.labelLarge, color = palette.secondaryText)
+                Spacer(modifier = Modifier.height(6.dp))
+                quickDirs.forEach { folderName ->
+                    val folder = File(root, folderName)
+                    if (folder.exists() && folder.canRead()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showLocationsSheet = false
+                                    viewModel.navigateToPath(folder.absolutePath)
+                                }
+                                .padding(vertical = 8.dp, horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.Folder, null, tint = palette.primaryText, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(folderName, style = MaterialTheme.typography.bodyMedium, color = palette.primaryText)
+                        }
+                    }
+                }
+                if (prefs.bookmarks.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = palette.divider)
+                    Text("Bookmarks", style = MaterialTheme.typography.labelLarge, color = palette.secondaryText)
+                    prefs.bookmarks.forEach { bPath ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showLocationsSheet = false
+                                    viewModel.navigateToPath(bPath)
+                                }
+                                .padding(vertical = 8.dp, horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.BookmarkBorder, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(File(bPath).name.ifEmpty { bPath }, style = MaterialTheme.typography.bodyMedium, color = palette.primaryText)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // Rename Dialog
+    if (renameTarget != null) {
+        val target = renameTarget!!
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    label = { Text("New name") },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.renameItem(target.path, renameText)
+                    renameTarget = null
+                }) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // New Folder Dialog
+    if (newFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { newFolderDialog = false },
+            title = { Text("New Folder") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    singleLine = true,
+                    label = { Text("Folder name") },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.createFolder(currentPath, newFolderName)
+                    newFolderName = ""
+                    newFolderDialog = false
+                }) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { newFolderDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // Delete Confirmation Dialog with Safety Mode & Recycle Bin toggle
+    if (deleteConfirmPaths != null) {
+        val targets = deleteConfirmPaths!!
+        val hasImportant = targets.any { File(it).name in setOf(".nomedia", ".config", "DCIM", "Android") }
+        AlertDialog(
+            onDismissRequest = { deleteConfirmPaths = null; deletePermanent = false },
+            title = { Text(if (hasImportant) "Safety Warning" else "Delete ${targets.size} item(s)?") },
+            text = {
+                Column {
+                    if (hasImportant) {
+                        Text(
+                            "One or more selected items appear to be system or configuration directories/files. Deleting them may affect app or media indexing.",
+                            color = palette.accent,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+                    Text("Are you sure you want to remove ${targets.size} selected item(s)?")
+                    if (prefs.useRecycleBin) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { deletePermanent = !deletePermanent },
+                        ) {
+                            Checkbox(checked = deletePermanent, onCheckedChange = { deletePermanent = it })
+                            Text("Delete permanently (bypass Recycle Bin)", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deletePaths(targets, permanent = deletePermanent || !prefs.useRecycleBin)
+                    deleteConfirmPaths = null
+                    deletePermanent = false
+                }) { Text("Delete", color = palette.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmPaths = null; deletePermanent = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (hideWarningTarget != null) {
+        val target = hideWarningTarget!!
+        AlertDialog(
+            onDismissRequest = { hideWarningTarget = null },
+            title = { Text("Safety Mode Warning") },
+            text = {
+                Text("Modifying the hidden state of '${target.name}' may affect media visibility or application behavior. Hiding a file does not encrypt it.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.toggleHideItem(target.path)
+                    hideWarningTarget = null
+                }) { Text("Proceed") }
+            },
+            dismissButton = {
+                TextButton(onClick = { hideWarningTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun FileListRow(
+    item: FileNodeItem,
+    density: ListDensity,
+    showThumbnails: Boolean,
+    showExtensions: Boolean,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onMoreClick: () -> Unit,
+) {
+    val palette = LocalFileNodePalette.current
+    val verticalPadding = when (density) {
+        ListDensity.COMPACT -> 8.dp
+        ListDensity.STANDARD -> 13.dp
+        ListDensity.COMFORTABLE -> 17.dp
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (isSelected) palette.cardBg else palette.primaryBg)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 20.dp, vertical = verticalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showThumbnails && !item.isDirectory && item.category == FileCategory.IMAGES) {
+            AsyncImage(
+                model = File(item.path),
+                contentDescription = item.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(8.dp)),
+            )
+        } else {
+            Icon(
+                imageVector = iconForFile(item.isDirectory, item.category, item.extension),
+                contentDescription = item.name,
+                tint = if (isSelected) palette.accent else palette.primaryText,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = displayFileName(item, showExtensions),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.primaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val metaText = if (item.isDirectory) {
+                "${item.childCount} items · ${FormatUtils.formatShortDate(item.lastModified)}"
+            } else {
+                "${FormatUtils.formatBytes(item.sizeBytes)} · ${FormatUtils.formatShortDate(item.lastModified)}"
+            }
+            Text(
+                text = metaText,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        IconButton(onClick = onMoreClick) {
+            Icon(
+                imageVector = Icons.Outlined.MoreVert,
+                contentDescription = "File options",
+                tint = palette.secondaryText,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionActionChip(label: String, icon: ImageVector, onClick: () -> Unit) {
+    val palette = LocalFileNodePalette.current
+    Surface(
+        color = palette.onDarkSurface.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, label, tint = palette.onDarkSurface, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = palette.onDarkSurface)
+        }
+    }
+}
+
+@Composable
+private fun ContextSheetAction(
+    label: String,
+    icon: ImageVector,
+    isDestructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val palette = LocalFileNodePalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (isDestructive) palette.accent else palette.primaryText,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (isDestructive) palette.accent else palette.primaryText,
+        )
+    }
+}
+
+private fun openFileOrArchive(
+    item: FileNodeItem,
+    viewModel: FileNodeViewModel,
+    onOpenFileViewer: (String) -> Unit,
+    onOpenArchiveBrowser: (String) -> Unit,
+) {
+    if (item.path.startsWith("content://")) {
+        viewModel.launchIntentSafely(viewModel.fileEngine.buildOpenWithIntent(item.path))
+        return
+    }
+    viewModel.recordRecentFile(item.path)
+    if (item.category == FileCategory.ARCHIVES) {
+        onOpenArchiveBrowser(item.path)
+    } else {
+        onOpenFileViewer(item.path)
+    }
+}
+
+private fun displayFileName(item: FileNodeItem, showExtensions: Boolean): String {
+    if (item.isDirectory || showExtensions || item.extension.isEmpty()) return item.name
+    return item.name.removeSuffix(".${item.extension}")
+}
+
+private fun buildBreadcrumbs(path: String): List<Pair<String, String>> {
+    if (path.startsWith("content://")) {
+        val decoded = android.net.Uri.decode(path).substringAfterLast(':').ifEmpty { "SAF Folder" }
+        return listOf("SAF" to path, decoded to path)
+    }
+    val parts = path.split('/').filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return listOf("/" to "/")
+    val crumbs = mutableListOf<Pair<String, String>>()
+    val acc = StringBuilder()
+    parts.forEach { seg ->
+        acc.append('/').append(seg)
+        crumbs.add(seg to acc.toString())
+    }
+    return crumbs.takeLast(4)
+}

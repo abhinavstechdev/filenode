@@ -1,0 +1,1387 @@
+# FileNode — Advanced Mobile File Manager, Archive Manager & Privacy Utility
+
+## 1. Product Vision
+
+Create a powerful, premium, privacy-focused mobile file management application named **FileNode**, inspired by the advanced functionality of ZArchiver, MiXplorer, and Solid Explorer.
+
+Combine advanced file management, hidden file discovery, archive management, storage analysis, private file protection, file inspection, and productivity utilities into a unified mobile application.
+
+The application must feel like a premium operating system utility rather than a conventional third-party file manager.
+
+It should be lightweight, extremely responsive, intuitive, reliable, and suitable for both everyday users and advanced users.
+
+Use the provided reference image as the primary visual design blueprint throughout the entire application.
+
+---
+
+# 2. Visual Design System
+
+## Design Direction
+
+Combine three complementary design philosophies:
+
+- **Nothing OS:** Monochrome identity, dot-matrix typography, dotted visualizations, distinctive red accents, and industrial minimalism.
+- **Swiss Minimalism:** Precise alignment, strong typography hierarchy, clean layouts, structured grids, and intentional whitespace.
+- **Premium Bento UI:** Modular sections, carefully arranged cards, compact information displays, and functional dashboard organization.
+
+The interface must look distinctive, mature, professional, and consistent across every screen.
+
+Do not introduce generic mobile application templates or unrelated design styles.
+
+## Colour Palette
+
+### Light Theme
+
+- Primary background: #F5F5F3
+- Secondary background: #ECECEA
+- Card background: #E8E8E6
+- Primary text: #111111
+- Secondary text: #666666
+- Primary dark surface: #151515
+- Accent red: #FF292F
+- Divider colour: #D8D8D6
+- White: #FFFFFF
+
+### Dark Theme
+
+- Primary background: #101010
+- Secondary background: #181818
+- Card background: #222222
+- Primary text: #F5F5F5
+- Secondary text: #A0A0A0
+- Accent red: #FF292F
+- Divider colour: #303030
+
+### AMOLED Theme
+
+- Pure black background.
+- Slightly elevated monochrome surfaces.
+- White typography.
+- Minimal red accents.
+- No unnecessary background illumination.
+
+Use red primarily for important actions, active indicators, storage visualizations, warnings, and selected controls.
+
+Do not randomly assign different colours to every icon or file category.
+
+## Typography
+
+Establish a distinctive typography system.
+
+- Dot-matrix typography for clocks, percentages, selected statistics, and decorative headings.
+- Clean Swiss-style typography for general content.
+- Strong and bold page titles.
+- Compact but readable file names.
+- Smaller secondary metadata.
+- Uppercase section labels with increased letter spacing.
+- Consistent number alignment for storage sizes.
+- Clear visual hierarchy between titles, descriptions, and metadata.
+
+Do not use dot-matrix typography for lengthy paragraphs or file names where readability is important.
+
+## Iconography
+
+- Use consistent monochrome outline icons.
+- Maintain uniform icon stroke thickness.
+- Use recognizable symbols for folders, archives, images, videos, documents, and utilities.
+- Use a distinctive dotted FileNode brand symbol.
+- Use red icons selectively.
+- Avoid emojis as interface icons.
+- Avoid colourful cartoon-style icons.
+- Avoid oversized decorative illustrations.
+
+## Cards and Surfaces
+
+Follow the reference image's modular Bento structure.
+
+- Softly rounded rectangular surfaces.
+- Subtle monochrome background variations.
+- Carefully balanced card spacing.
+- Minimal borders.
+- Minimal shadows.
+- Consistent internal padding.
+- Compact and functional card layouts.
+- Different card sizes only when justified by information hierarchy.
+
+Avoid excessive glass effects, gradients, glowing borders, exaggerated shadows, and unnecessary decorative elements.
+
+---
+
+# 3. Application Navigation
+
+Use four primary navigation destinations:
+
+1. Home
+2. Files
+3. Tools
+4. Vault
+
+## Bottom Navigation Design
+
+Reproduce the navigation style shown in the reference image.
+
+- Minimal monochrome outline icons.
+- Small labels beneath icons.
+- Selected destination enclosed within a rounded black capsule in light mode.
+- Inactive destinations remain visually minimal.
+- Smooth capsule movement when switching destinations.
+- Subtle tactile feedback.
+- Respect device navigation areas.
+- Automatically adapt to the selected application theme.
+
+Keep settings accessible from the application header or overflow menu.
+
+Secondary pages should use consistent back navigation and contextual actions.
+
+---
+
+# 4. Home Dashboard
+
+Create the home screen based directly on the first screen in the reference image.
+
+## Header
+
+Display:
+
+- FileNode dotted brand symbol.
+- FileNode wordmark.
+- Small subtitle: "File Manager · Archive · Vault".
+- Global search button.
+- Overflow menu.
+
+Keep the header clean, compact, and aligned.
+
+## Dot-Matrix Clock
+
+Include an optional Nothing-inspired clock section.
+
+Display:
+
+- Current time using large dot-matrix typography.
+- Current date beneath the clock.
+- A subtle decorative dot pattern on the right.
+
+Allow users to hide the clock to make the dashboard more compact.
+
+## Primary Storage Card
+
+Create a prominent full-width black storage card.
+
+Display:
+
+- Storage title.
+- Large storage usage percentage.
+- Used storage and total capacity.
+- Circular dotted storage visualization.
+- Small monochrome storage icon in the centre of the visualization.
+
+Use red dots for used storage and neutral grey dots for available capacity.
+
+The storage visualization should accurately reflect actual device storage usage.
+
+Tapping the card should open the Storage Analyzer.
+
+## Bento Quick Access Grid
+
+Display six primary feature cards in a balanced two-column layout.
+
+### Files
+
+- Folder outline icon.
+- Title: Files.
+- Subtitle: Browse & manage.
+- Small diagonal navigation arrow.
+
+### Archive
+
+- Archive outline icon.
+- Title: Archive.
+- Subtitle: Compress & extract.
+
+### Hidden
+
+- Hidden visibility icon.
+- Title: Hidden.
+- Subtitle: Find hidden files.
+
+### Vault
+
+- Security shield icon.
+- Title: Vault.
+- Subtitle: Private & encrypted.
+
+### Analyzer
+
+- Storage layers icon.
+- Title: Analyzer.
+- Subtitle: Storage insights.
+
+### Tools
+
+- Modular grid icon.
+- Title: Tools.
+- Subtitle: More utilities.
+
+Allow users to rearrange, hide, and customize dashboard cards.
+
+## Additional Dashboard Modules
+
+Allow optional modules for:
+
+- Recent files.
+- Favourite folders.
+- Active file operations.
+- Recent archives.
+- Available storage locations.
+- Large file alerts.
+- Recently downloaded files.
+- Quick cleanup suggestions.
+
+Keep these modules visually consistent with the primary Bento design.
+
+## Floating Quick Action Button
+
+Use a minimal red circular button with a white plus symbol.
+
+When pressed, reveal actions such as:
+
+- Create folder.
+- Create file.
+- Create archive.
+- Import file.
+- Paste files.
+- Add bookmark.
+- Start file transfer.
+
+Use a compact animated action menu rather than opening an unnecessarily large screen.
+
+---
+
+# 5. Advanced File Manager
+
+Create a professional file explorer inspired by the second screen in the reference image.
+
+## File Explorer Header
+
+Display:
+
+- Navigation menu.
+- Bold "Files" heading.
+- Current storage location.
+- Search button.
+- Overflow menu.
+- Breadcrumb navigation.
+
+## Category Filters
+
+Use compact rounded monochrome filter chips.
+
+Include:
+
+- All.
+- Images.
+- Videos.
+- Audio.
+- Documents.
+- Archives.
+- APK.
+- Hidden.
+
+The selected filter should use an inverted monochrome appearance.
+
+## File and Folder List
+
+Default to a clean Swiss-style list layout.
+
+Each file or folder row should include:
+
+- Monochrome outline icon.
+- File or folder name.
+- File size or item count.
+- Last modified date.
+- Contextual overflow menu.
+- Optional thumbnail preview.
+- Optional selection indicator.
+
+Use subtle horizontal dividers between rows.
+
+Do not place every file inside a large separate card.
+
+Provide adjustable file list density.
+
+## Supported Viewing Modes
+
+- Standard list.
+- Compact list.
+- Detailed list.
+- Grid.
+- Large thumbnail grid.
+- Dual-panel explorer.
+
+## File Operations
+
+Support:
+
+- Create files and folders.
+- Copy.
+- Cut.
+- Paste.
+- Move.
+- Rename.
+- Delete.
+- Duplicate.
+- Share.
+- Multi-file selection.
+- Batch operations.
+- Drag-and-drop management.
+- Batch renaming.
+- File comparison.
+- File property inspection.
+- Folder bookmarks.
+- Favourite files.
+- Recent files.
+- Multiple folder tabs.
+- Folder navigation history.
+- Recycle bin and supported file recovery.
+- File checksum generation and verification.
+
+## Selection Mode
+
+Long-pressing a file should activate selection mode.
+
+Display:
+
+- Number of selected files.
+- Combined file size.
+- Select all.
+- Invert selection.
+- Copy.
+- Move.
+- Delete.
+- Compress.
+- Share.
+- More actions.
+
+Use a compact contextual action bar.
+
+## File Context Menu
+
+Create a monochrome bottom sheet containing relevant actions.
+
+Include:
+
+- Open.
+- Open with.
+- Copy.
+- Move.
+- Rename.
+- Compress.
+- Hide.
+- Move to Vault.
+- Add to favourites.
+- Share.
+- Properties.
+- Delete.
+
+Show only actions relevant to the selected file type and available permissions.
+
+## Storage Locations
+
+Provide access to:
+
+- Internal storage.
+- SD cards.
+- Connected USB storage.
+- Downloads.
+- Documents.
+- Pictures.
+- Videos.
+- Audio.
+- Bookmarked folders.
+- Connected remote storage.
+- Connected cloud storage.
+
+## Storage Footer
+
+Display an optional compact storage information card at the bottom of the explorer.
+
+Include:
+
+- Storage name.
+- Used capacity.
+- Total capacity.
+- Percentage used.
+- Minimal horizontal progress indicator.
+
+---
+
+# 6. Advanced Hidden File Explorer
+
+Create a dedicated hidden file management experience using the same monochrome Swiss-style file explorer.
+
+## Hidden Explorer Header
+
+Display:
+
+- Hidden visibility icon.
+- "Hidden Explorer" title.
+- Hidden item count.
+- Total size of discovered hidden items.
+- Search.
+- Filter and sorting controls.
+
+Include a prominent but minimal Show Hidden Files toggle.
+
+## Hidden File Discovery
+
+Discover and manage accessible:
+
+- Files beginning with a dot.
+- Hidden folders.
+- `.nomedia` files and their associated folders.
+- Hidden media.
+- Thumbnails.
+- Temporary files.
+- Accessible cached content.
+- Application-created hidden directories.
+- Hidden documents.
+- Hidden archives.
+- Unrecognized hidden items.
+
+## Hidden File Categories
+
+- All hidden files.
+- Hidden folders.
+- Hidden images.
+- Hidden videos.
+- Hidden documents.
+- Cache and temporary files.
+- Application-related files.
+- Unknown files.
+
+## File Intelligence
+
+Provide explanations for recognized hidden files and directories.
+
+For example:
+
+- `.nomedia`: Prevents supported media indexing services from displaying media in galleries.
+- `.thumbnails`: May contain generated image thumbnails.
+- `.cache`: May contain temporary cached content.
+- `.config`: May contain application configuration information.
+
+Clearly distinguish recognized purposes from uncertain or application-specific contents.
+
+## Hidden File Operations
+
+- Hide and unhide files.
+- Hide and unhide folders.
+- Preview hidden content.
+- Rename hidden items.
+- Move hidden files.
+- Compress hidden files.
+- Move hidden content to the private vault.
+- Share accessible hidden files.
+- Delete hidden files safely.
+
+Explain that hiding a file is not the same as encrypting or securing it.
+
+Warn users before modifying important configuration files.
+
+Respect device restrictions and never falsely claim unrestricted access to protected application or system storage.
+
+---
+
+# 7. Archive Manager
+
+Provide comprehensive archive management functionality comparable to ZArchiver.
+
+## Archive Dashboard
+
+Design a minimal archive management screen with:
+
+- Large monochrome archive symbol.
+- "Archive Manager" heading.
+- Create Archive action.
+- Extract Archive action.
+- Recent archives.
+- Supported archive formats.
+- Active archive operations.
+
+Use black and neutral surfaces with selective red highlights.
+
+## Archive Capabilities
+
+Support available creation and extraction operations for common formats, including:
+
+- ZIP.
+- RAR.
+- 7Z.
+- TAR.
+- GZIP.
+- XZ.
+- BZIP2.
+- Other supported archive formats.
+
+Clearly distinguish formats that support creation from formats that only support extraction.
+
+## Archive Operations
+
+- Create compressed archives.
+- Extract archives.
+- Browse archive contents without extracting.
+- Extract selected files.
+- Password-protected archives.
+- Multiple compression levels.
+- Split archives.
+- Archive integrity testing.
+- Add or remove files from supported archives.
+- Rename supported archive entries.
+- Background archive operations.
+- Pause, resume, and cancel where supported.
+- Archive information and inspection.
+
+## Archive Creation Screen
+
+Display clean, vertically arranged configuration sections:
+
+- Archive name.
+- Destination folder.
+- Archive format.
+- Compression level.
+- Optional password.
+- Optional split archive size.
+- Additional settings.
+- Estimated output information where available.
+
+Use a prominent primary action at the bottom.
+
+## Operation Progress
+
+Create a distinctive Nothing-inspired dotted circular progress indicator.
+
+Display:
+
+- Completion percentage.
+- Current file being processed.
+- Processed size.
+- Total size.
+- Transfer or processing speed.
+- Estimated remaining time when available.
+- Pause or cancel controls where supported.
+
+Do not use simulated progress values.
+
+Allow users to continue browsing while supported operations run in the background.
+
+---
+
+# 8. Private Vault
+
+Create a premium privacy-focused vault using a minimal monochrome security interface.
+
+## Vault Lock Screen
+
+Display:
+
+- Large monochrome security shield.
+- "Private Vault" heading.
+- Small privacy status message.
+- Biometric unlock action.
+- Password or PIN entry.
+- Minimal numeric keypad.
+- Appropriate recovery options.
+
+Use subtle dot-matrix animations and red accents for failed attempts or warnings.
+
+Avoid unnecessary visual effects.
+
+## Vault Capabilities
+
+- Encrypted private storage.
+- Password protection.
+- PIN protection.
+- Biometric unlocking.
+- Encrypted photos.
+- Encrypted videos.
+- Encrypted documents.
+- Encrypted folders.
+- Secure file import and export.
+- Automatic vault locking.
+- Hide private content from standard galleries.
+- Sensitive preview protection.
+- Optional disguised vault entrance.
+- Configurable automatic locking time.
+- Secure deletion where genuinely supported.
+- Encrypted backup and recovery options.
+
+## Unlocked Vault
+
+Provide categorized views for:
+
+- All private files.
+- Images.
+- Videos.
+- Documents.
+- Audio.
+- Archives.
+- Private folders.
+
+Maintain the standard FileNode file explorer layout.
+
+Clearly communicate whether a file is encrypted, being imported, or has been exported.
+
+Protect sensitive previews when the application is placed in the background.
+
+Do not display private file thumbnails on the home dashboard or recent files screen without explicit permission.
+
+---
+
+# 9. Intelligent Storage Analyzer — Storage X-Ray
+
+Use the fourth screen in the reference image as the primary visual blueprint.
+
+## Storage Overview
+
+Display:
+
+- Large "Storage Analyzer" heading.
+- Dotted circular storage chart.
+- Total device storage in the centre.
+- Category names and sizes alongside the chart.
+
+Use red, black, and different neutral grey shades for storage categories.
+
+Include clearly readable labels so users can distinguish categories without relying solely on colour.
+
+## Storage Categories
+
+- Applications.
+- Videos.
+- Images.
+- Audio.
+- Documents.
+- Archives.
+- Downloads.
+- System storage where reported.
+- Other files.
+
+## Usage Summary Card
+
+Create a prominent black horizontal card divided into two sections:
+
+- Used storage.
+- Free storage.
+
+Display large numerical values with minimal outline icons.
+
+## Storage Analysis Tools
+
+Below the storage overview, display a structured list containing:
+
+- Large files.
+- Duplicate files.
+- Empty folders.
+- Old files.
+- Unused archives.
+- Large downloads.
+- Temporary files.
+- Accessible app cache.
+- Unnecessary thumbnails.
+- Accessible application leftovers.
+
+Each row should display relevant details, such as:
+
+- Number of files.
+- Combined size.
+- Last scan information.
+- Navigation arrow.
+
+## Storage X-Ray Mode
+
+Provide an additional interactive storage visualization.
+
+Allow users to:
+
+- Explore folders according to their storage consumption.
+- Identify unusually large folders.
+- Navigate from storage categories into actual files.
+- Compare folder sizes.
+- Discover which accessible directories consume the most space.
+- Review storage distribution using a structured visual map.
+
+Maintain the monochrome industrial aesthetic.
+
+## Smart Cleanup
+
+Place a prominent red "Smart Cleanup" action at the bottom of the analyzer.
+
+Before deleting anything, display:
+
+- Suggested files.
+- File categories.
+- Potential space savings.
+- Risk indicators.
+- Individual selection controls.
+- File preview.
+- Confirmation screen.
+
+Never automatically delete important files.
+
+Avoid presenting restricted or inaccessible application cache as cleanable storage.
+
+---
+
+# 10. Tools Dashboard
+
+Reproduce the third screen in the reference image.
+
+Use a large "Tools" heading, a small FileNode dotted symbol, and subtle decorative dot patterns.
+
+Arrange utilities into categorized two-column Bento grids.
+
+## FILE OPERATIONS
+
+- Compress.
+- Extract.
+- Batch Rename.
+- File Compare.
+- Split Files.
+- Merge Files.
+- Duplicate Files.
+- File Conversion where supported.
+
+## ANALYZE & CLEAN
+
+- Storage Analyzer.
+- Duplicate Finder.
+- Large Files.
+- Smart Cleanup.
+- Empty Folder Finder.
+- File Timeline.
+- Folder Size Analyzer.
+- Download Organizer.
+
+## ADVANCED
+
+- App Manager.
+- Checksum.
+- File Inspector.
+- Metadata Viewer.
+- Hex Viewer.
+- Text Editor.
+- Network Share.
+- Terminal utility where permitted.
+
+## PRIVACY
+
+- Hidden Explorer.
+- Private Vault.
+- Metadata Removal.
+- Privacy Scan.
+- Secure File Export.
+- Permission Information.
+
+Use compact rounded cards, monochrome outline icons, bold tool names, and small diagonal navigation arrows.
+
+Highlight a frequently used tool with a black card rather than introducing a new colour.
+
+Allow users to pin, reorder, search, and hide tools.
+
+---
+
+# 11. Universal File Viewer
+
+Provide built-in file viewers to reduce the need to switch between applications.
+
+## Supported Viewers
+
+- Image viewer.
+- Video player.
+- Audio player.
+- PDF reader.
+- Text viewer.
+- Text editor.
+- Code viewer.
+- Hex viewer.
+- Document preview.
+- Archive preview.
+- APK information viewer.
+- Image metadata viewer.
+
+## Viewer Design
+
+Use an immersive, content-first interface.
+
+- Minimal top navigation.
+- File name.
+- File information button.
+- Contextual actions.
+- Full-screen viewing.
+- Gesture-based navigation.
+- Zoom where appropriate.
+- Share and open-with actions.
+- Theme-aware reading surfaces.
+- Distraction-free viewing.
+
+Provide suitable playback and viewing controls for each media type.
+
+Do not surround media with unnecessary decorative cards.
+
+---
+
+# 12. Advanced Search
+
+Create a unified global search experience.
+
+## Search Interface
+
+- Prominent search input.
+- Minimal search icon.
+- Recent searches.
+- Saved searches.
+- Suggested file categories.
+- Compact filter controls.
+- Real-time results where practical.
+
+## Search Capabilities
+
+Search by:
+
+- File name.
+- Extension.
+- File type.
+- File size.
+- Creation date.
+- Modification date.
+- Storage location.
+- Folder.
+- Tags.
+- Hidden status.
+- Supported document content.
+- Regular expressions.
+
+## Search Results
+
+Display results using the standard FileNode list layout.
+
+Include:
+
+- File name.
+- File location.
+- File size.
+- Modification date.
+- Matching search terms.
+- Contextual actions.
+
+Allow users to perform batch operations directly from search results.
+
+Display which locations were searched and identify inaccessible locations where relevant.
+
+---
+
+# 13. Smart File Organization
+
+Provide intelligent organization tools without creating unnecessary complexity.
+
+## Organization Features
+
+- Automatic file categorization.
+- Custom tags.
+- Optional folder colour markers.
+- Smart folders.
+- Saved file collections.
+- Automatic sorting rules.
+- Screenshot organizer.
+- Download organizer.
+- Document organizer.
+- Duplicate detection.
+- Date-based organization.
+- User-configurable organization routines.
+
+## Organization Rules
+
+Allow users to define rules based on:
+
+- File type.
+- File name.
+- Extension.
+- Size.
+- Date.
+- Source folder.
+- Destination folder.
+- Custom tags.
+
+Always provide a preview of proposed file movements before applying potentially destructive changes.
+
+Keep rule creation simple and visually structured.
+
+---
+
+# 14. Application Manager
+
+Provide a dedicated application management utility.
+
+## Application List
+
+Display:
+
+- Application icon.
+- Application name.
+- Version.
+- Storage usage where available.
+- Installation date where available.
+- Contextual actions.
+
+Provide two main categories:
+
+- Installed applications.
+- Downloaded APK files.
+
+## Application Management Features
+
+- View application information.
+- View available storage usage information.
+- View application permissions.
+- Export accessible APK files.
+- Identify large applications.
+- Sort applications by size, name, and installation date.
+- Access application-related folders where permitted.
+- Share exported APK files.
+- Open system application settings.
+- Initiate supported uninstall operations.
+
+Use original application icons where necessary while maintaining the surrounding monochrome interface.
+
+---
+
+# 15. Network and File Sharing
+
+Provide a dedicated file transfer and remote storage experience.
+
+## Features
+
+- Wireless file transfer between devices.
+- Local network file sharing.
+- Access remote storage.
+- Connect to personal servers.
+- Manage supported cloud storage accounts.
+- View connected devices.
+- Send and receive files.
+- Transfer progress.
+- Transfer history.
+- Connection management.
+- Save favourite remote locations.
+
+## Transfer Interface
+
+Use a minimal layout displaying:
+
+- Connected device or storage location.
+- Current transfer.
+- File name.
+- Progress.
+- Transfer speed.
+- Estimated remaining time.
+- Pause and cancel controls where supported.
+
+Clearly communicate connection status, authentication requirements, and sharing permissions.
+
+---
+
+# 16. Advanced Productivity Features
+
+## File Inspector
+
+Display detailed file information:
+
+- File name.
+- File type.
+- Full location.
+- File size.
+- Creation date where available.
+- Modification date.
+- Available permission information.
+- Metadata.
+- Checksum.
+- Archive details where applicable.
+
+Organize information into clean sections with aligned property labels and values.
+
+## File Compare
+
+Allow users to compare two files or folders.
+
+Highlight:
+
+- Differences in file size.
+- Differences in modification dates.
+- Matching files.
+- Missing files.
+- Duplicate content.
+- Supported text differences.
+
+## Batch Rename
+
+Provide batch renaming options:
+
+- Find and replace.
+- Add prefix.
+- Add suffix.
+- Sequential numbering.
+- Change letter case.
+- Change extensions with warnings.
+- Date-based naming.
+- Custom naming patterns.
+
+Display a live before-and-after preview.
+
+## File Timeline
+
+Display accessible files grouped by creation or modification date.
+
+Use clean date headings and a vertical timeline-inspired layout.
+
+## Quick Workspace
+
+Allow users to save and restore:
+
+- Open folder tabs.
+- Frequently used folders.
+- Dual-panel configurations.
+- Bookmarks.
+- Saved searches.
+
+## Operation History
+
+Maintain a history of file operations.
+
+Include:
+
+- Operation type.
+- Affected files.
+- Date and time.
+- Completion status.
+- Errors.
+- Undo actions where genuinely supported.
+
+---
+
+# 17. Operation Queue and Live Activities
+
+Create a centralized operation queue for active and completed tasks.
+
+Support:
+
+- File copying.
+- File moving.
+- Archive creation.
+- Archive extraction.
+- File transfers.
+- Storage scans.
+- Duplicate detection.
+- Cleanup operations.
+
+Display active operations using compact monochrome cards with dotted progress indicators.
+
+Allow users to minimize operations and continue using the application.
+
+Show a small contextual activity indicator when an operation is running.
+
+Selecting the indicator should expand the operation details.
+
+Support cancellation, retry, pause, and resume where appropriate.
+
+Handle interrupted operations gracefully and clearly report partial completion or failures.
+
+---
+
+# 18. Settings and Personalization
+
+Design settings as a clean, structured Swiss-style interface rather than a large collection of decorative cards.
+
+## Appearance
+
+- Light theme.
+- Dark theme.
+- AMOLED theme.
+- Follow device theme.
+- Custom accent colour.
+- Interface density.
+- Text size.
+- Icon size.
+- Dashboard customization.
+- Clock visibility.
+- Animation preferences.
+- Reduced motion.
+- Haptic feedback.
+
+## File Explorer Preferences
+
+- Default viewing mode.
+- Default sorting.
+- Show hidden files.
+- Show file extensions.
+- Show thumbnails.
+- Folder placement.
+- File selection behaviour.
+- Default startup folder.
+- Restore previous session.
+
+## Privacy and Security
+
+- Vault locking preferences.
+- Biometric settings.
+- Sensitive preview protection.
+- Recycle bin preferences.
+- Operation confirmation settings.
+- Safety Mode.
+- Sharing permissions.
+- Privacy information.
+
+## Advanced Preferences
+
+- Archive defaults.
+- File operation preferences.
+- Background operation settings.
+- Storage scan preferences.
+- Network connections.
+- Saved workspaces.
+- Import and export settings.
+
+---
+
+# 19. Animations and Interaction Design
+
+Animations should reinforce the Nothing-inspired identity without reducing performance.
+
+## Animation Behaviours
+
+- Smooth screen transitions.
+- Animated bottom navigation capsule.
+- Subtle card press feedback.
+- Dot-matrix number transitions.
+- Dotted progress animations.
+- Animated storage chart updates.
+- Smooth expansion of action menus.
+- Natural bottom sheet transitions.
+- Subtle file selection animations.
+- Smooth list reordering.
+- Animated completion indicators.
+- Gentle transitions between light and dark themes.
+
+Use short and responsive animations.
+
+Avoid:
+
+- Excessive bouncing.
+- Long loading animations.
+- Heavy visual effects.
+- Constant decorative motion.
+- Unnecessary page transitions.
+- Animations that delay user actions.
+
+Every interaction should feel immediate, precise, and deliberate.
+
+---
+
+# 20. Loading, Empty, Error and Permission States
+
+Create consistent visual states for every feature.
+
+## Loading
+
+- Minimal monochrome skeleton layouts.
+- Small dotted loading indicators.
+- Meaningful progress information for longer operations.
+
+## Empty States
+
+Use a small monochrome icon, concise explanation, and relevant action.
+
+Examples:
+
+- No hidden files found.
+- No duplicate files detected.
+- Your vault is empty.
+- No recent archives.
+- No active file operations.
+
+## Error States
+
+Clearly explain:
+
+- What failed.
+- Why it failed when known.
+- Whether any files were affected.
+- Available recovery actions.
+- Retry options.
+
+## Restricted Access
+
+When a folder or file is inaccessible:
+
+- Explain the restriction.
+- Identify whether additional permission can help.
+- Provide the appropriate permission or settings action where available.
+- Never display fabricated contents.
+- Never falsely claim unrestricted device access.
+
+---
+
+# 21. Responsive Layout and Accessibility
+
+Ensure the application remains consistent across:
+
+- Small mobile screens.
+- Large mobile screens.
+- Foldable devices.
+- Tablets.
+- Portrait orientation.
+- Landscape orientation.
+
+For larger displays, provide:
+
+- Expanded Bento dashboards.
+- Persistent side navigation where appropriate.
+- Dual-panel file browsing.
+- Side-by-side file previews.
+- More detailed storage visualizations.
+
+Maintain:
+
+- Readable text sizes.
+- Sufficient colour contrast.
+- Accessible touch targets.
+- Screen reader-friendly labels.
+- Adjustable interface density.
+- Support for larger system text.
+- Reduced-motion options.
+- Clear distinction between destructive and non-destructive actions.
+
+---
+
+# 22. Safety and Privacy Principles
+
+- No mandatory account registration.
+- Offline-first functionality.
+- No unnecessary permissions.
+- No intrusive advertisements.
+- No undisclosed data collection.
+- No unauthorized file uploads.
+- No automatic destructive cleanup.
+- No hidden background transfers.
+- No misleading security claims.
+- No fabricated storage statistics.
+- No fake file operations.
+- No permission bypass claims.
+
+Implement a Safety Mode that helps protect important files from accidental deletion or modification.
+
+Clearly warn users before:
+
+- Permanently deleting files.
+- Overwriting existing files.
+- Deleting hidden configuration files.
+- Removing important directories.
+- Changing file extensions.
+- Performing bulk modifications.
+- Exporting sensitive vault content.
+
+Provide safe conflict resolution options during file operations.
+
+---
+
+# 23. Performance and Reliability
+
+The application must prioritize real-world usability.
+
+- Extremely low memory consumption.
+- Minimal battery usage.
+- Fast startup.
+- Fast navigation.
+- Responsive file browsing.
+- Efficient handling of folders containing thousands of files.
+- Reliable large-file management.
+- Stable background operations.
+- Graceful operation interruption handling.
+- Accurate storage analysis.
+- Reliable archive management.
+- Responsive search.
+- Consistent performance on lower-end devices.
+
+Visual quality must never come at the cost of basic file management performance.
+
+---
+
+# 24. Strict Design Requirements
+
+The provided reference image is the primary visual design authority.
+
+Preserve its:
+
+- Nothing-inspired monochrome identity.
+- FileNode wordmark and dotted brand symbol.
+- Off-white background.
+- Black primary surfaces.
+- Red accent colour.
+- Dot-matrix clock.
+- Dotted circular storage charts.
+- Swiss-style typography.
+- Minimal outline icons.
+- Structured two-column Bento cards.
+- Clean file lists.
+- Compact metadata.
+- Rounded navigation selection capsule.
+- Minimal red floating action button.
+- Professional spacing and alignment.
+
+Extend this design language naturally to every screen not shown in the reference.
+
+Do not simply recreate four attractive screens while ignoring the rest of the application.
+
+Do not introduce:
+
+- Generic purple or blue dashboards.
+- Random gradients.
+- Colourful cartoon icons.
+- Excessive rounded cards.
+- Unnecessary illustrations.
+- Heavy glassmorphism.
+- Neon effects.
+- Oversized empty spaces.
+- Inconsistent typography.
+- Generic template layouts.
+- Decorative elements that interfere with usability.
+
+The example storage values, file names, dates, and statistics shown in the reference image are illustrative only. Replace them with actual device information.
+
+---
+
+# 25. Final Product Expectations
+
+Create a complete, cohesive mobile application with all major screens, secondary screens, menus, dialogs, bottom sheets, settings, and interaction states fully designed.
+
+Every visible button must have a meaningful purpose.
+
+Every advertised feature must either be functional or clearly communicate its actual availability and limitations.
+
+FileNode should feel like an official premium file management utility that could belong inside Nothing OS, while maintaining its own distinctive identity.
+
+The final experience should combine:
+
+**The functionality of ZArchiver.**
+
+**The advanced file management capabilities of MiXplorer.**
+
+**The usability of Solid Explorer.**
+
+**The visual identity of Nothing OS.**
+
+**The precision of Swiss Minimalism.**
+
+**The modular organization of Premium Bento UI.**
+
+Prioritize complete functionality, visual consistency, privacy, speed, reliability, and an exceptional user experience.
+
+Do not deliver a superficial UI demonstration with non-functional buttons, placeholder features, simulated file operations, or fabricated information.

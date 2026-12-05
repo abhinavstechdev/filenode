@@ -1,0 +1,6 @@
+{
+  "name": "FileNode",
+  "description": "Nothing OS & Swiss Minimalism inspired mobile file manager, archive manager, storage analyzer, and encrypted private vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
